@@ -46,13 +46,12 @@ foreach ($_GET as $v) {
 }
 unset($v);
 
-// Maintenance fork: the session cookie is marked httponly and Lax so script
-// injection cannot read it and cross-site POSTs do not carry it.
-if(!isset($_SESSION)) {
-	ini_set('session.cookie_httponly', '1');
-	ini_set('session.cookie_samesite', 'Lax');
-	session_start();
-}
+// Maintenance fork (3.5.89 port): the session cookie is marked httponly and
+// Lax so script injection cannot read it and cross-site POSTs do not carry
+// it, gains Secure when the request itself is HTTPS, and sessions run in
+// strict mode so a client cannot choose its own session id.
+require_once(__DIR__.'/includes/security_cookies.php');
+if(!isset($_SESSION)) ef_security_start_session();
 // clear the global variables if register globals is on.
 if(ini_get('register_globals')) {
 	$arrayList = array_merge($_SESSION, $_GET, $_POST, $_COOKIE);
@@ -95,6 +94,9 @@ foreach($settings as $var => $val) {
 	$$var = stripslashes((string) $val);
 	$settings[$var] = htmlspecialchars((string) $val);
 }
+// Maintenance fork (3.5.89 port): the configured URL is the only absolute
+// origin the contact/report mail path may embed.
+$ef_security_site_url = $url ?? null;
 
 if(!$displaycolumns) $displaycolumns = 1; // shouldn't happen, but just in case.
 if($words) $words = explode(", ", $words);

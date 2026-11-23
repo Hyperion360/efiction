@@ -30,15 +30,39 @@ if(file_exists("$skindir/default.tpl")) $tpl = new TemplatePower( "$skindir/defa
 else $tpl = new TemplatePower("default_tpls/default.tpl");
 $tpl->assignInclude( "header", "./$skindir/header.tpl" );
 $tpl->assignInclude( "footer", "./$skindir/footer.tpl" );
-include("includes/pagesetup.php");
+	include("includes/pagesetup.php");
+	// Maintenance fork (3.5.89 port): the report destination is whitelisted
+	// to the stock endpoints and the archive URL is the only absolute origin
+	// embedded - the posted reportpage used to reach the mail body and the
+	// hidden field raw, so a crafted value injected arbitrary markup into
+	// report emails. Every interpolated value is escaped now.
+	require_once(_BASEDIR.'includes/security_urls.php');
 
 	$output .= "<h1>"._CONTACTUS."</h1>";
 
 	if(isset($_POST['submit'])) {
-		if($captcha && !isMEMBER && !captcha_confirm()) $output .= write_error(_CAPTCHAFAIL);
+		if($captcha && !isMEMBER && (!is_string($_POST['userdigit'] ?? null) || !captcha_confirm())) $output .= write_error(_CAPTCHAFAIL);
 		else {
-			include("includes/emailer.php");
-			$result = sendemail($sitename, $siteemail, $_POST['email'], $_POST['email'], (!empty($_POST['reportpage']) ? _REPORT.": " : "").descript(strip_tags($_POST['subject'])), format_story(descript($_POST['comments'])).(!empty($_POST['reportpage']) ? "<br /><br /><a href='$url/".$_POST['reportpage']."'>$url/".$_POST['reportpage']."</a>" : "").(isMEMBER ? sprintf(_SITESIG2, "<a href='".$url."/viewuser.php?uid=".USERUID."'>".USERPENNAME."</a>") : _SITESIG), "html");
+			require_once("includes/emailer.php");
+			$reportPath = ef_security_report_path($_POST['reportpage'] ?? null);
+			$siteBase = ef_security_site_base($ef_security_site_url);
+			$email = $_POST['email'] ?? null;
+			$subject = $_POST['subject'] ?? null;
+			$comments = $_POST['comments'] ?? null;
+			$result = false;
+			if(is_string($email) && is_string($subject) && is_string($comments)) {
+				$body = nl2br(ef_security_html($comments));
+				if($reportPath !== null && $siteBase !== null) {
+					$reportHref = ef_security_html($siteBase.'/'.$reportPath);
+					$body .= "<br /><br /><a href=\"".$reportHref."\">".$reportHref."</a>";
+				}
+				if(isMEMBER) {
+					$penname = ef_security_html(USERPENNAME);
+					$body .= "<br /><br />".($siteBase === null ? $penname : "<a href=\"".ef_security_html($siteBase.'/viewuser.php?uid='.(int)USERUID)."\">".$penname."</a>");
+				}
+				$body .= "<br /><br />".ef_security_html($sitename);
+				$result = sendemail($sitename, $siteemail, $email, $email, ($reportPath !== null ? _REPORT.": " : "").descript(strip_tags($subject)), $body, "html");
+			}
 			if($result) $output .= write_message(_EMAILSENT);
 			else $output .= write_error(_EMAILFAILED);
 		}
@@ -53,7 +77,7 @@ include("includes/pagesetup.php");
 			<option>"._BUGREPORT."</option>
 			<option>"._MISSING."</option>
 		</select>
-		<input type='hidden' name='reportpage' value='".descript($_GET['url'])."'></td></tr>";
+		<input type='hidden' name='reportpage' value='".ef_security_html(ef_security_report_path($_GET['url'] ?? null))."'></td></tr>";
 		$output .= "<tr><td><label for='comments'>"._COMMENTS.":</label></td><td> <TEXTAREA  class='textbox' name='comments' cols='50' rows='6'></TEXTAREA></td></tr>";
 		if(!USERUID && !empty($captcha)) $output .= "<tr><td><span class='label'>"._CAPTCHANOTE."</span></td><td><img width=120 height=30 src='"._BASEDIR."includes/button.php' alt='CAPTCHA image'><br /><br /><input MAXLENGTH=5 SIZE=5 name='userdigit' type='text' value=''></td></tr>";
 		$output .= "<tr><td colspan='2'><div style='text-align: center;'><INPUT name='submit' class='button' type='submit' value='"._SUBMIT."'></td></tr></table></form>";

@@ -272,6 +272,102 @@ check('review responses require the session token (3.5.83 port)',
     strpos($revresSrc, 'ef_csrf_verify()') !== false
         && strpos($revresSrc, 'ef_csrf_field( )') !== false);
 
+// Item 70 (official 3.5.89 port): contact/report mail follows a
+// whitelist-and-escape policy, session and remember-me cookies carry the
+// hardened flag set, and news comment deletion requires the POST token.
+require_once $root . '/includes/security_urls.php';
+require_once $root . '/includes/security_cookies.php';
+check('report path whitelist accepts stock endpoints only',
+    ef_security_report_path('viewstory.php?sid=12') === 'viewstory.php?sid=12'
+        && ef_security_report_path('reviews.php?reviewid=3') === 'reviews.php?reviewid=3'
+        && ef_security_report_path('series.php?seriesid=8') === 'series.php?seriesid=8'
+        && ef_security_report_path('modules/challenges/challenges.php?chalid=5') === 'modules/challenges/challenges.php?chalid=5'
+        && ef_security_report_path('viewstory.php?sid=1&x=2') === null
+        && ef_security_report_path("viewstory.php?sid=' OR 1=1--") === null
+        && ef_security_report_path('https://evil.example/') === null
+        && ef_security_report_path('admin.php?action=members') === null
+        && ef_security_report_path(str_repeat('x', 101)) === null
+        && ef_security_report_path(array('viewstory.php?sid=1')) === null);
+check('site base accepts http(s) origins and rejects everything else',
+    ef_security_site_base('https://archive.example/fanfic') === 'https://archive.example/fanfic'
+        && ef_security_site_base('http://archive.example/') === 'http://archive.example'
+        && ef_security_site_base('http://archive.example:8080/sub') === 'http://archive.example:8080/sub'
+        && ef_security_site_base('javascript:alert(1)') === null
+        && ef_security_site_base("https://ex.example/\"' onmouseover='x") === null
+        && ef_security_site_base('ftp://archive.example/') === null
+        && ef_security_site_base('https://ex.example/<script>') === null
+        && ef_security_site_base('https://ex.example/"onmouseover="x') === null
+        && ef_security_site_base(array('https://ok.example')) === null);
+check('security html escapes quotes and angle brackets',
+    ef_security_html('a"b<c>&d') === 'a&quot;b&lt;c&gt;&amp;d');
+// The session/cookie helpers change interpreter state (headers); probe
+// them in a fresh process, the same way the charset probe above does.
+$sessionProbe = 'require $argv[1]."/includes/security_cookies.php";'
+    . 'if(!ef_security_start_session()) { echo "no"; exit(1); }'
+    . '$p = session_get_cookie_params();'
+    . 'echo ($p["httponly"] === true && $p["samesite"] === "Lax" && ini_get("session.use_strict_mode") === "1" && ini_get("session.use_trans_sid") === "0") ? "yes" : "no";';
+check('hardened session starter applies the cookie flag set',
+    shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($sessionProbe) . ' ' . escapeshellarg($root)) === 'yes');
+$rememberProbe = 'require $argv[1]."/includes/security_cookies.php";'
+    . '$_COOKIE = array("k_useruid" => "stale", "k_salt" => "stale");'
+    . 'ef_security_remember("k", "7", "s");'
+    . '$remember = ($_COOKIE["k_useruid"] === "7" && $_COOKIE["k_salt"] === "s");'
+    . 'ef_security_remember("k");'
+    . 'echo ($remember && !isset($_COOKIE["k_useruid"]) && !isset($_COOKIE["k_salt"])) ? "yes" : "no";';
+check('remember pair sets its cookie values and clears on empty uid',
+    shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($rememberProbe) . ' ' . escapeshellarg($root)) === 'yes');
+$cookiesSrc = file_get_contents($root . '/includes/security_cookies.php');
+check('remember pair and session cookie carry the hardened flag set',
+    strpos($cookiesSrc, "'secure' => ef_security_https()") !== false
+        && strpos($cookiesSrc, "'httponly' => true") !== false
+        && strpos($cookiesSrc, "'samesite' => 'Lax'") !== false
+        && strpos($cookiesSrc, "'use_strict_mode' => 1") !== false
+        && strpos($cookiesSrc, "'use_trans_sid' => 0") !== false);
+$contactSrc = file_get_contents($root . '/contact.php');
+check('contact mail embeds only whitelisted escaped origins',
+    strpos($contactSrc, "ef_security_report_path(\$_POST['reportpage']") !== false
+        && strpos($contactSrc, 'ef_security_site_base($ef_security_site_url)') !== false
+        && strpos($contactSrc, 'nl2br(ef_security_html($comments))') !== false
+        && strpos($contactSrc, "\$url.\"/\".\$_POST['reportpage']") === false
+        && strpos($contactSrc, "descript(\$_GET['url'])") === false);
+$headerSrc = file_get_contents($root . '/header.php');
+check('header starts sessions through the hardened starter',
+    strpos($headerSrc, 'ef_security_start_session()') !== false
+        && strpos($headerSrc, "ini_set('session.cookie_httponly'") === false);
+$loginSrc = file_get_contents($root . '/user/login.php');
+check('login remember-me pair goes through the hardened helper',
+    strpos($loginSrc, "ef_security_remember(\$sitekey, \$passwd['uid'], \$salt)") !== false
+        && strpos($loginSrc, 'else ef_security_remember($sitekey);') !== false
+        && strpos($loginSrc, 'setcookie($sitekey."_useruid"') === false);
+check('user and logout pages start sessions through the hardened starter',
+    strpos(file_get_contents($root . '/user.php'), 'ef_security_start_session()') !== false
+        && strpos(file_get_contents($root . '/user/logout.php'), 'ef_security_start_session()') !== false
+        && strpos(file_get_contents($root . '/user/logout.php'), 'session_regenerate_id(true)') !== false);
+$newsSrc = file_get_contents($root . '/news.php');
+$adminNewsSrc = file_get_contents($root . '/admin/news.php');
+check('news comment deletion is a tokened POST bounded to the posted pair',
+    strpos($newsSrc, "isset(\$_POST['delete_comment'])") !== false
+        && strpos($newsSrc, 'ef_csrf_verify()') !== false
+        && strpos($newsSrc, "isset(\$_GET['del'])") === false
+        && strpos($newsSrc, 'ef_csrf_post_link(') !== false
+        && strpos($newsSrc, "AND nid = '\$deleteNid' LIMIT 1") !== false
+        && strpos($newsSrc, "AND comments > 0 LIMIT 1") !== false);
+check('news pages reference uLEVEL, never the case-variant constant',
+    strpos($newsSrc, 'uLevel') === false
+        && strpos($adminNewsSrc, 'uLevel') === false);
+check('characterlist validates the catid list and queries a plain IN',
+    strpos($charSrc, "is_string(\$_GET['catid'])") !== false
+        && strpos($charSrc, "catid IN (\".implode(',', \$catid)") !== false
+        && strpos($charSrc, 'FIND_IN_SET') === false);
+// The skin switcher rebuilt its redirect URL from raw GET values inside a
+// JavaScript string (a quote broke out into script on every page); the
+// shoutbox and poll form actions carried the same reflection for the raw
+// query string. Found by the report-form probes of this round.
+check('block query-string reflections are escaped',
+    strpos(file_get_contents($root . '/blocks/skinchange/skinchange.php'), "addslashes(htmlspecialchars((string)\$key, ENT_QUOTES))") !== false
+        && strpos(file_get_contents($root . '/blocks/shoutbox/shoutbox.php'), "htmlspecialchars(\$_SERVER['QUERY_STRING'], ENT_QUOTES)") !== false
+        && strpos(file_get_contents($root . '/blocks/poll/poll.php'), "htmlspecialchars(\$_SERVER['QUERY_STRING'], ENT_QUOTES)") !== false);
+
 // Item 63 (upstream efiction3-mod issue #11): the series rating UPDATE
 // must gate on the rating aggregate, not the text-review count, or
 // rate-only submissions never count toward the series rating.

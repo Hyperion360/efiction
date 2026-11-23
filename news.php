@@ -49,9 +49,18 @@ if($nid) {
 		}
 		unset($comment);
 	}
-	if(isset($_GET['del']) && isADMIN && uLEVEL < 4 && !empty($cid)) {
-		$insert = dbquery("DELETE FROM ".TABLEPREFIX."fanfiction_comments WHERE cid = '$cid'");
-		if($insert) dbquery("UPDATE ".TABLEPREFIX."fanfiction_news SET comments = comments - 1 WHERE nid = '$nid' LIMIT 1");
+	// Maintenance fork (3.5.89 port): comment deletion moved off the GET
+	// link (a drive-by image tag could delete comments as the visiting
+	// admin) onto a tokened POST form. The DELETE is bounded to the posted
+	// pair, and the counter cannot drop below zero.
+	if(($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && isset($_POST['delete_comment'])) {
+		if(!isADMIN || uLEVEL >= 4 || !ef_csrf_verify()) { http_response_code(403); accessDenied(); }
+		$deleteCid = isset($_POST['cid']) && is_string($_POST['cid']) && isNumber($_POST['cid']) ? (int)$_POST['cid'] : 0;
+		$deleteNid = isset($_POST['nid']) && is_string($_POST['nid']) && isNumber($_POST['nid']) ? (int)$_POST['nid'] : 0;
+		if($deleteCid <= 0 || $deleteNid <= 0) { http_response_code(403); accessDenied(); }
+		dbquery("DELETE FROM ".TABLEPREFIX."fanfiction_comments WHERE cid = '$deleteCid' AND nid = '$deleteNid' LIMIT 1");
+		if($GLOBALS['dbconnect']->affected_rows === 1) dbquery("UPDATE ".TABLEPREFIX."fanfiction_news SET comments = comments - 1 WHERE nid = '$deleteNid' AND comments > 0 LIMIT 1");
+		unset($_POST['submit']);
 	}
 	$newsquery = dbquery("SELECT n.*, UNIX_TIMESTAMP(n.time) as date FROM ".TABLEPREFIX."fanfiction_news as n WHERE n.nid = '$nid' LIMIT 1");
 	$stories = dbassoc($newsquery);
@@ -90,8 +99,8 @@ if($nid) {
 			$c->assign("comment", format_story($comments['comment']));
 			$c->assign("uname", $comments['penname']);
 			$c->assign("date", date("$dateformat $timeformat", $comments['date']));
-			if(isADMIN && uLevel < 4)
-				$c->assign("adminoptions", "<div class='adminoptions'><span class='label'>"._ADMINOPTIONS.":</span> [<a href=\"news.php?action=newsstory&amp;edit=".$comments['cid']."&amp;nid=$nid\">"._EDIT."</a>] [<a href=\"news.php?action=newsstory&amp;cid=".$comments['cid']."&amp;del=1&amp;nid=$nid\">"._DELETE."</a>]</div>");
+			if(isADMIN && uLEVEL < 4)
+				$c->assign("adminoptions", "<div class='adminoptions'><span class='label'>"._ADMINOPTIONS.":</span> [<a href=\"news.php?action=newsstory&amp;edit=".(int)$comments['cid']."&amp;nid=$nid\">"._EDIT."</a>] [".ef_csrf_post_link("news.php?action=newsstory&nid=$nid", _DELETE, array('cid' => (int)$comments['cid'], 'nid' => $nid, 'delete_comment' => 1))."]</div>");
 			$c->assign("oddeven", ($count % 2 ? "odd" : "even"));
 			$count++;
 		}
@@ -137,7 +146,7 @@ else {
 		$news->assign("skindir", $skindir);
 		if($newscomments)
 			$news->assign("newscomments", "<a href=\"news.php?action=newsstory&amp;nid=".$stories['nid']."\">".$stories['comments']." "._COMMENTS."</a>");
-		if(isADMIN && uLevel < 4) 
+		if(isADMIN && uLEVEL < 4)
 			$news->assign("adminoptions", "<a href=\"admin.php?action=news&amp;form=".$stories['nid']."\">"._EDIT."</a> | <a href=\"admin.php?action=news&amp;delete=".$stories['nid']."\">"._DELETE."</a>");
 		$news->assign("oddeven", ($counter % 2 ? "even" : "odd"));
 		$counter++;

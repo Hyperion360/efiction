@@ -28,11 +28,11 @@ else $current = "login";
 	}
 	
 	if(!empty($_POST['submit']) && $current == "login") {
-	// Maintenance fork: match header.php's httponly/Lax session cookie.
-	ini_set('session.cookie_httponly', '1');
-	ini_set('session.cookie_samesite', 'Lax');
-	session_start();
-	define("_LOGINCHECK", true);		
+	// Maintenance fork (3.5.89 port): match header.php's hardened session
+	// cookie (httponly, Lax, Secure on HTTPS, strict mode).
+	require_once(__DIR__.'/includes/security_cookies.php');
+	ef_security_start_session();
+	define("_LOGINCHECK", true);
 		include("user/login.php");
 	}
 

@@ -27,9 +27,14 @@ function isNumber($num) {
 	return (preg_match("/^[0-9]+$/", $num) || $num == "-1" ? true : false);
 }
 
-$catid = isset($_GET['catid']) ? explode(",", $_GET['catid']) : array(-1);
-$catid = array_filter($catid, "isNumber");
-$characters = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_characters WHERE ".(count($catid) > 1 ? "FIND_IN_SET(catid, '".implode(",", $catid)."') > 0" : "catid = '".$catid[0]."'")." ORDER BY charname");
+// Maintenance fork (3.5.89 port): the catid list is validated as strings of
+// digits (an array parameter used to fatal explode on PHP 8, and a list with
+// no valid entry read a missing [0] index), and the query runs as a plain IN
+// over the validated values.
+$catid = isset($_GET['catid']) && is_string($_GET['catid']) ? explode(',', $_GET['catid']) : array('-1');
+$catid = array_filter($catid, function($id) { return $id === '-1' || preg_match('/^[0-9]+$/D', $id); });
+if(!$catid) $catid = array('-1');
+$characters = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_characters WHERE catid IN (".implode(',', $catid).") ORDER BY charname");
 // Maintenance fork (3.5.84 port, categorylist sibling): the element name
 // is reflected into JavaScript, so it must be a plain identifier and
 // escaped; a missing element no longer emits a PHP 8 warning into the JS.

@@ -26,9 +26,14 @@
 if(!defined("_CHARSET")) exit( );
 
 
+// Maintenance fork: the rebuilt query string lands inside a JavaScript
+// string in an HTML attribute; a quote in any GET parameter used to break
+// out into executable script. Values are entity-escaped for the attribute
+// and slash-escaped for the JS string.
 $querystring = "";
-foreach($_GET as $key=>$value) {
-	if($key != "skin") $querystring .= "&amp;$key=$value";
+foreach($_GET as $key => $value) {
+	if($key == "skin" || is_array($value)) continue;
+	$querystring .= "&amp;".addslashes(htmlspecialchars((string)$key, ENT_QUOTES))."=".addslashes(htmlspecialchars((string)$value, ENT_QUOTES));
 }
 if(!isset($hiddenskins)) $hiddenskins = array( );
 if(is_string($hiddenskins)) $hiddenskins = explode(",", $hiddenskins);

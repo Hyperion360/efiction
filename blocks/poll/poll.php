@@ -47,7 +47,7 @@ else  {
 		list($voter) = dbrow($voted);
            }
 	   if(empty($voter) && isMEMBER) {
-		$content .= "<form name='poll' id='poll' method='POST' action='".$_SERVER['PHP_SELF'].($_SERVER['QUERY_STRING'] ? "?".$_SERVER['QUERY_STRING']  : "")."'>
+		$content .= "<form name='poll' id='poll' method='POST' action='".$_SERVER['PHP_SELF'].($_SERVER['QUERY_STRING'] ? "?".htmlspecialchars($_SERVER['QUERY_STRING'], ENT_QUOTES)  : "")."'>
 			<input type='hidden' name='poll_id' value='".$currentpoll['poll_id']."'>";
 		   $x = 1;
 		   foreach($pollopts as $opt) {

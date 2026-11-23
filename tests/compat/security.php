@@ -601,6 +601,91 @@ $db->query("DROP USER IF EXISTS '$probeUser'@'%'");
 $db->query("DROP TABLE IF EXISTS efiction_probe_authors");
 $db->query("SET SESSION sql_mode = '" . $oldMode . "'");
 
+// ---- 12. official 3.5.89 ports: news CSRF, contact whitelist, pickers -----
+// News comment deletion was a GET link (news.php?cid=X&del=1), so any page
+// an admin visited could carry an image tag that deleted comments. It is a
+// tokened POST form now, bounded to the posted pair. The same pages carried
+// a case-variant uLevel constant (undefined on PHP 8: a fatal for every
+// admin news view); the render checks below pin that fixed too.
+$db->query("INSERT INTO fanfiction_news (title, author, story, time, comments) VALUES ('Security news', 'FixtureAdmin', 'news body', NOW(), 1)");
+$secNewsId = (string) $db->insert_id;
+$db->query("INSERT INTO fanfiction_comments (nid, uid, comment, time) VALUES ($secNewsId, 12, 'Comment to delete.', NOW())");
+$secCommentId = (string) $db->insert_id;
+
+get("$base/news.php?nid=$secNewsId", $body, $status, $adminJar);
+check("admin views a news story without PHP errors", $status === '200' && preg_match('/<(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body) !== 1);
+get("$base/news.php", $body, $status, $adminJar);
+check("admin views the news list without PHP errors", $status === '200' && preg_match('/<(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body) !== 1);
+get("$base/admin.php?action=news", $body, $status, $adminJar);
+check("admin opens the news panel without PHP errors", $status === '200' && preg_match('/<(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body) !== 1);
+
+get("$base/news.php?action=newsstory&nid=$secNewsId&cid=$secCommentId&del=1", $body, $status, $adminJar);
+check("legacy GET comment delete executes nothing", row_scalar($db, "SELECT COUNT(*) FROM fanfiction_comments WHERE cid = $secCommentId") === '1');
+
+post("$base/news.php?action=newsstory&nid=$secNewsId", array('delete_comment' => '1', 'cid' => $secCommentId, 'nid' => $secNewsId), $body, $status, $adminJar);
+check("tokenless news comment delete is denied (403)", $status === '403' && row_scalar($db, "SELECT COUNT(*) FROM fanfiction_comments WHERE cid = $secCommentId") === '1');
+
+get("$base/news.php?nid=$secNewsId", $body, $status, $adminJar);
+preg_match("/name=['\"]csrf['\"] value=['\"]([0-9a-f]{64})['\"]/", (string) $body, $newsCsrf);
+check("news comment admin options render the tokened delete form", isset($newsCsrf[1]));
+post("$base/news.php?action=newsstory&nid=$secNewsId", array('delete_comment' => '1', 'cid' => $secCommentId, 'nid' => $secNewsId, 'csrf' => $newsCsrf[1] ?? ''), $body, $status, $adminJar);
+check("tokened news comment delete removes the row and decrements the counter",
+    row_scalar($db, "SELECT COUNT(*) FROM fanfiction_comments WHERE cid = $secCommentId") === '0'
+        && row_scalar($db, "SELECT comments FROM fanfiction_news WHERE nid = $secNewsId") === '0');
+
+// Contact/report form: the reflected reportpage value is whitelisted and
+// escaped (a crafted url parameter used to reach the hidden field and the
+// mail body raw).
+get("$base/contact.php?action=report&url=" . rawurlencode('viewstory.php?sid=2'), $body, $status, $guestJar);
+check("report form carries a whitelisted destination", $status === '200' && strpos((string) $body, "value='viewstory.php?sid=2'") !== false);
+get("$base/contact.php?action=report&url=" . rawurlencode('viewstory.php?sid=1" onmouseover="alert(1)'), $body, $status, $guestJar);
+check("report form drops quote-bearing destinations",
+    $status === '200'
+        && strpos((string) $body, "value='viewstory.php?sid=1") === false
+        && strpos((string) $body, '" onmouseover') === false
+        && strpos((string) $body, '&quot; onmouseover=&quot;') !== false);
+get("$base/contact.php?action=report&url=" . rawurlencode('admin.php?action=members&delete=99'), $body, $status, $guestJar);
+check("report form drops non-whitelisted local actions",
+    $status === '200' && strpos((string) $body, "value='admin.php") === false
+        && strpos((string) $body, 'members&delete') === false
+        && strpos((string) $body, 'members&amp;delete') !== false);
+
+// The character picker tolerates array and junk catid values (explode
+// TypeError and missing-index classes on PHP 8) while keeping its
+// JavaScript response contract.
+get("$base/includes/characterlist.php?catid%5B%5D=1&element=characters", $body, $status, $guestJar);
+check("characterlist rejects array catid without PHP errors",
+    $status === '200' && preg_match('/\b(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body) !== 1);
+get("$base/includes/characterlist.php?catid=abc&element=characters", $body, $status, $guestJar);
+check("characterlist tolerates junk catid without PHP errors",
+    $status === '200' && preg_match('/\b(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body) !== 1);
+get("$base/includes/characterlist.php?catid=1&element=characters", $body, $status, $guestJar);
+check("characterlist still serves JavaScript", strpos((string) $body, "var element = 'characters';") !== false);
+
+// The hardened session cookie: the login response sets PHPSESSID with
+// httponly and Lax (and no session id in the URL anywhere).
+$postFields = array('submit' => 'submit', 'penname' => 'OtherMember', 'password' => 'memberpass123');
+$ch = curl_init("$base/user.php?action=login");
+curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+curl_setopt($ch, CURLOPT_HEADER, true);
+curl_setopt($ch, CURLOPT_POST, true);
+curl_setopt($ch, CURLOPT_POSTFIELDS, $postFields);
+$rawHeaders = (string) curl_exec($ch);
+curl_close($ch);
+check("login session cookie is httponly and Lax",
+    preg_match('/Set-Cookie: PHPSESSID=[^;]+; path=\/; HttpOnly; SameSite=Lax/i', $rawHeaders) === 1);
+// Remember-me pair: same flag set on both cookies.
+$ch = curl_init("$base/user.php?action=login");
+curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+curl_setopt($ch, CURLOPT_HEADER, true);
+curl_setopt($ch, CURLOPT_POST, true);
+curl_setopt($ch, CURLOPT_POSTFIELDS, $postFields + array('cookiecheck' => '1'));
+$rawHeaders = (string) curl_exec($ch);
+curl_close($ch);
+$rememberCookies = preg_match('/Set-Cookie: fixture355key_useruid=12; expires=[^;]+; Max-Age=\d+; path=\/; HttpOnly; SameSite=Lax/i', $rawHeaders) === 1
+    && preg_match('/Set-Cookie: fixture355key_salt=[0-9a-f]{32}; expires=[^;]+; Max-Age=\d+; path=\/; HttpOnly; SameSite=Lax/i', $rawHeaders) === 1;
+check("remember-me pair carries httponly and Lax", $rememberCookies);
+
 // ---- teardown ---------------------------------------------------------------
 if ($fails) {
 	// Keep the disposable environment for inspection unless KEEP_WORK=0.

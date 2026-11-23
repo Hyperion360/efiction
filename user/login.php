@@ -106,18 +106,14 @@
 				if($rerow && !empty($rerow['password'])) $storedpassword = $rerow['password'];
 			}
 			$salt = ef_session_salt($passwd['email'], $storedpassword);
-			if(isset($_POST['cookiecheck'])) {
-				// Maintenance fork: httponly and Lax on the remember-me pair,
-				// matching the session cookie.
-				setcookie($sitekey."_useruid", $passwd['uid'], array('expires' => time()+60*60*24*30, 'path' => "/", 'httponly' => true, 'samesite' => 'Lax'));
-				setcookie($sitekey."_salt", $salt, array('expires' => time()+60*60*24*30, 'path' => "/", 'httponly' => true, 'samesite' => 'Lax'));
-			}
-			if(!isset($_SESSION)) {
-				// Maintenance fork: match header.php's httponly/Lax session cookie.
-				ini_set('session.cookie_httponly', '1');
-				ini_set('session.cookie_samesite', 'Lax');
-				session_start( );
-			}
+			// Maintenance fork (3.5.89 port): the remember-me pair carries
+			// the session cookie's flags (httponly, Lax, Secure on HTTPS),
+			// and a login without the checkbox retires any pair an earlier
+			// visit left behind.
+			require_once(__DIR__.'/../includes/security_cookies.php');
+			if(isset($_POST['cookiecheck'])) ef_security_remember($sitekey, $passwd['uid'], $salt);
+			else ef_security_remember($sitekey);
+			ef_security_start_session();
 			// Maintenance fork: the pre-authentication session id is replaced
 			// on promotion so a planted session id cannot survive login.
 			session_regenerate_id(true);

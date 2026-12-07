@@ -395,6 +395,48 @@ $pm = file_get_contents($root . '/includes/phpmailer/PHPMailer-6.12.0/src/PHPMai
 check('phpmailer has no removed magic-quote calls', strpos($pm, 'get_magic_quotes_runtime') === false && strpos($pm, 'set_magic_quotes_runtime') === false);
 check('phpmailer is the vendored 6.12.0 release', strpos(file_get_contents($root . '/includes/phpmailer/PHPMailer-6.12.0/VERSION'), '6.12.0') !== false);
 
+// Version check (admin/versioncheck.php): the feed at efiction.org serves
+// a trailing newline, so the untrimmed fetch never equaled $version and even
+// a current install reported an update; a refused host made the fopen
+// fallback fatal on PHP 8 (feof on false). Probe the page in a fresh process
+// with curl disabled and both stream wrappers stubbed, the same way the
+// session probe isolates header state.
+$vcStub = 'error_reporting(0); define("_CHARSET", "utf-8"); $version = "3.5.90"; $output = "";'
+    . 'function write_message($t) { return $t; }'
+    . 'define("_VERSIONCHECK", "Version Check"); define("_RUNNINGVERSION", "running"); define("_CURRENTVERSION", "current "); '
+    . 'define("_UPDATEVERSION", "need to update"); define("_UPTODATE", "up to date"); define("_VERSIONNOTALLOWED", "check unavailable");';
+$vcFetchProbe = $vcStub
+    . 'class probe_version_stream { private $buf = ""; private $pos = 0; public $context;'
+    . ' public function stream_open($path, $mode, $options, &$opened) { $this->buf = "3.5.90\n"; return true; }'
+    . ' public function stream_read($n) { $c = substr($this->buf, $this->pos, $n); $this->pos += strlen($c); return $c; }'
+    . ' public function stream_eof() { return $this->pos >= strlen($this->buf); }'
+    . ' public function stream_close() { } public function stream_stat() { return array(); } }'
+    . 'stream_wrapper_unregister("http"); stream_wrapper_unregister("https");'
+    . 'stream_wrapper_register("http", "probe_version_stream"); stream_wrapper_register("https", "probe_version_stream");'
+    . 'require $argv[1]."/admin/versioncheck.php";'
+    . 'echo (strpos($output, "3.5.90") !== false && strpos($output, "up to date") !== false && strpos($output, "need to update") === false) ? "yes" : "no";';
+check('versioncheck trims the feed newline and reports up to date',
+    shell_exec(escapeshellarg(PHP_BINARY) . ' -d disable_functions=curl_init -r ' . escapeshellarg($vcFetchProbe) . ' ' . escapeshellarg($root)) === 'yes');
+$vcRefuseProbe = $vcStub
+    . 'class probe_version_stream { public $context;'
+    . ' public function stream_open($path, $mode, $options, &$opened) { return false; }'
+    . ' public function stream_read($n) { return ""; }'
+    . ' public function stream_eof() { return true; }'
+    . ' public function stream_close() { } public function stream_stat() { return array(); } }'
+    . 'stream_wrapper_unregister("http"); stream_wrapper_unregister("https");'
+    . 'stream_wrapper_register("http", "probe_version_stream"); stream_wrapper_register("https", "probe_version_stream");'
+    . 'require $argv[1]."/admin/versioncheck.php";'
+    . 'echo (strpos($output, "check unavailable") !== false && strpos($output, "need to update") === false) ? "yes" : "no";';
+check('versioncheck survives a refused feed host on php 8',
+    shell_exec(escapeshellarg(PHP_BINARY) . ' -d disable_functions=curl_init -r ' . escapeshellarg($vcRefuseProbe) . ' ' . escapeshellarg($root)) === 'yes');
+$vcSrc = file_get_contents($root . '/admin/versioncheck.php');
+check('versioncheck guards both fetch paths and fetches the feed over https',
+    strpos($vcSrc, 'is_string($content) ? trim($content)') !== false
+        && strpos($vcSrc, 'if ($location)') !== false
+        && strpos($vcSrc, 'trim($buffer)') !== false
+        && substr_count($vcSrc, 'https://efiction.org/version.txt') === 2
+        && strpos($vcSrc, 'http://www.efiction.org/version.txt') === false);
+
 if ($fails) {
     fwrite(STDERR, "$fails failure(s)\n");
     exit(1);

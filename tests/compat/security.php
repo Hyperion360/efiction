@@ -199,6 +199,17 @@ get("$base/viewstory.php?sid=99999", $body, $status, $guestJar);
 check("nonexistent story renders a safe message", strpos($body, 'That story does not exist') !== false);
 check("nonexistent story has no PHP errors", !preg_match('/\b(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body));
 
+// The header's markup filter answers a request parameter that carries HTML
+// with one fixed English warning. It used to include the whole language
+// file to get that line, long before _BASEDIR exists; on PHP 8 the undefined
+// constant turned the warning into a fatal page on every page of the site.
+foreach (array("$base/index.php?x=%3Cscript%3Ealert(1)%3C%2Fscript%3E", "$base/viewstory.php?sid=1&x=%3Cb%3Ebold%3C%2Fb%3E") as $markupUrl) {
+    get($markupUrl, $body, $status, $guestJar);
+    check("markup in a request parameter gets the warning and no PHP error (" . basename((string) parse_url($markupUrl, PHP_URL_PATH)) . ")",
+        strpos((string) $body, 'A hacking attempt has been detected.') !== false
+        && !preg_match('/\b(Warning|Fatal error|Parse error|Deprecated|Notice|Uncaught)\b/', (string) $body));
+}
+
 // ---- 2. custom pages must not execute stored PHP ----------------------------
 // A validated plain page must render exactly as stored.
 $db->query("INSERT INTO fanfiction_messages (message_name, message_title, message_text) VALUES ('plainpage', 'Plain Page', '<p>A plain paragraph.</p>')");

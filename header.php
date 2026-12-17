@@ -40,8 +40,11 @@ foreach ($_GET as $v) {
 		preg_match('@<[\/\!]*?[^<>]*?>@si', $v) ||
 		preg_match('@<style[^>]*?>.*?</style>@siU', $v) ||
 		preg_match('@<![\s\S]*?--[ \t\n\r]*>@', $v)) {
-		include("languages/en.php"); // no language set yet, so default to English.	
-		die (_POSSIBLEHACK);
+		// Maintenance fork (PHP 8.3+): the warning is written out here. It used
+		// to come from languages/en.php, which was included this early although it
+		// reads _BASEDIR; that constant is defined further down, and on PHP 8 the
+		// undefined constant is a fatal error, so the warning became an error page.
+		die ("A hacking attempt has been detected.");
 	}
 }
 unset($v);

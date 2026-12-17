@@ -25,8 +25,8 @@
 
 if(!defined("_CHARSET")) exit( );
 // Maintenance fork (3.5.91 port): the shared poll storage helpers live in
-// results.php (upstream\x27s seam; the widening below uses them).
-require_once __DIR__.\x27/results.php\x27;
+// results.php (upstream's seam; the widening below uses them).
+require_once __DIR__.'/results.php';
 
 
 dbquery("INSERT INTO ".TABLEPREFIX."fanfiction_blocks(`block_name`, `block_title`, `block_status`, `block_file`, `block_variables`) VALUES('poll', 'Poll', '0', 'poll/poll.php', '');");

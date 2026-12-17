@@ -423,6 +423,20 @@ check('block query-string reflections are escaped',
         && strpos(file_get_contents($root . '/blocks/shoutbox/shoutbox.php'), "htmlspecialchars(\$_SERVER['QUERY_STRING'], ENT_QUOTES)") !== false
         && strpos(file_get_contents($root . '/blocks/poll/poll.php'), "htmlspecialchars(\$_SERVER['QUERY_STRING'], ENT_QUOTES)") !== false);
 
+// The poll block installer runs when an administrator adds the block
+// (admin/blocks.php includes blocks/<name>/init.php on the tokened
+// add-block POST), so the file must execute cleanly and load its storage
+// helpers. A require line naming an undefined constant instead of a string
+// would fatal PHP 8 mid-install.
+$pollInitProbe = 'define("_CHARSET", "UTF-8"); define("TABLEPREFIX", "fanfiction_");'
+    . 'function dbquery($q) { return true; } function dbrow($r) { return array(1); }'
+    . 'function dbassoc($r) { return array("Type" => "mediumtext", "Null" => "YES"); }'
+    . 'function accessDenied() { exit(2); }'
+    . 'include $argv[1]."/blocks/poll/init.php";'
+    . 'echo function_exists("ef_poll_upgrade_schema") ? "yes" : "no";';
+check('poll block installer loads its storage helpers',
+    shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($pollInitProbe) . ' ' . escapeshellarg($root)) === 'yes');
+
 // Item 63 (upstream efiction3-mod issue #11): the series rating UPDATE
 // must gate on the rating aggregate, not the text-review count, or
 // rate-only submissions never count toward the series rating.

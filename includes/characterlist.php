@@ -37,8 +37,9 @@ if(!$catid) $catid = array('-1');
 $characters = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_characters WHERE catid IN (".implode(',', $catid).") ORDER BY charname");
 // Maintenance fork (3.5.84 port, categorylist sibling): the element name
 // is reflected into JavaScript, so it must be a plain identifier and
-// escaped; a missing element no longer emits a PHP 8 warning into the JS.
-if(!isset($_GET['element']) || !preg_match('/^[A-Za-z_][A-Za-z0-9_.-]*$/D', $_GET['element'])) $_GET['element'] = '';
+// escaped; a missing element no longer emits a PHP 8 warning into the JS,
+// and an array parameter no longer reaches preg_match(), which refuses one.
+if(!isset($_GET['element']) || !is_string($_GET['element']) || !preg_match('/^[A-Za-z_][A-Za-z0-9_.-]*$/D', $_GET['element'])) $_GET['element'] = '';
 echo "var element = '".addslashes($_GET['element'])."';\n";
 $x = 0;
 $find = array ('"', chr(150), chr(147), chr(148), chr(146));

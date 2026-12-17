@@ -689,6 +689,10 @@ check("report form drops non-whitelisted local actions",
 get("$base/includes/characterlist.php?catid%5B%5D=1&element=characters", $body, $status, $guestJar);
 check("characterlist rejects array catid without PHP errors",
     $status === '200' && preg_match('/\b(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body) !== 1);
+get("$base/includes/characterlist.php?catid=1&element%5B%5D=characters", $body, $status, $guestJar);
+check("characterlist rejects array element without PHP errors",
+    $status === '200' && strpos((string) $body, "var element = '';") !== false
+        && preg_match('/\b(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body) !== 1);
 get("$base/includes/characterlist.php?catid=abc&element=characters", $body, $status, $guestJar);
 check("characterlist tolerates junk catid without PHP errors",
     $status === '200' && preg_match('/\b(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body) !== 1);

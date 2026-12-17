@@ -529,9 +529,9 @@ $db->query("DELETE FROM fanfiction_log WHERE log_type = 'LF' AND log_ip = INET_A
 
 $cookieJar = "$work/jar-upgrade-cookie";
 post("$base/user.php?action=login", array('submit' => 'submit', 'penname' => 'OtherMember', 'password' => 'memberpass123', 'cookiecheck' => '1'), $body, $status, $cookieJar);
-// Strip the PHP session cookie so ONLY the remember-me pair can authenticate;
-// validating then proves the cookie salt was derived from the stored bcrypt
-// hash (md5(email . stored_hash), get_session_vars.php unchanged).
+// Strip the PHP session cookie so ONLY the device token can authenticate;
+// validating then proves the issued token's digest row matches this member
+// and that get_session_vars restored the session from it.
 $jarLines = file($cookieJar, FILE_IGNORE_NEW_LINES);
 $strippedJar = '';
 foreach ($jarLines as $jarLine) {
@@ -539,8 +539,16 @@ foreach ($jarLines as $jarLine) {
 }
 file_put_contents($cookieJar, $strippedJar);
 get("$base/user.php", $body, $status, $cookieJar);
-check("remember-me cookie authenticates against the bcrypt row",
+check("remember-me device token authenticates without a session",
     $status === '200' && strpos((string) $body, 'name="pswd"') === false);
+// The device row carries a 30-day server-side expiry bound to the current
+// email + stored hash.
+$devRow = $db->query("SELECT uid, credential, expires FROM fanfiction_account_devices")->fetch_assoc();
+$devMember = $db->query("SELECT uid, email, password FROM fanfiction_authors WHERE penname = 'OtherMember'")->fetch_assoc();
+check("device row expires server-side within 30 days and binds the credentials",
+    $devRow && (int) $devRow['uid'] === (int) $devMember['uid']
+    && $devRow['expires'] > time() + 29 * 86400 && $devRow['expires'] <= time() + 30 * 86400 + 5
+    && hash_equals($devRow['credential'], hash('sha256', strlen($devMember['email']).':'.$devMember['email'].$devMember['password'])));
 
 // Task 4 (3.5.91 port): the lost-password request must never write a
 // password before the member acts. The harness cannot deliver mail, so the
@@ -679,7 +687,8 @@ $rawHeaders = (string) curl_exec($ch);
 curl_close($ch);
 check("login session cookie is httponly and Lax",
     preg_match('/Set-Cookie: PHPSESSID=[^;]+; path=\/; HttpOnly; SameSite=Lax/i', $rawHeaders) === 1);
-// Remember-me pair: same flag set on both cookies.
+// Remember-me: the 3.5.91 port replaces the uid/salt pair with a single
+// random token cookie carrying the same flag set.
 $ch = curl_init("$base/user.php?action=login");
 curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
 curl_setopt($ch, CURLOPT_HEADER, true);
@@ -687,9 +696,10 @@ curl_setopt($ch, CURLOPT_POST, true);
 curl_setopt($ch, CURLOPT_POSTFIELDS, $postFields + array('cookiecheck' => '1'));
 $rawHeaders = (string) curl_exec($ch);
 curl_close($ch);
-$rememberCookies = preg_match('/Set-Cookie: fixture355key_useruid=12; expires=[^;]+; Max-Age=\d+; path=\/; HttpOnly; SameSite=Lax/i', $rawHeaders) === 1
-    && preg_match('/Set-Cookie: fixture355key_salt=[0-9a-f]{32}; expires=[^;]+; Max-Age=\d+; path=\/; HttpOnly; SameSite=Lax/i', $rawHeaders) === 1;
-check("remember-me pair carries httponly and Lax", $rememberCookies);
+$rememberCookies = preg_match('/Set-Cookie: fixture355key_remember=[0-9a-f]{64}; expires=[^;]+; Max-Age=\d+; path=\/; HttpOnly; SameSite=Lax/i', $rawHeaders) === 1
+    && strpos($rawHeaders, 'fixture355key_useruid=') === false
+    && strpos($rawHeaders, 'fixture355key_salt=') === false;
+check("remember-me device cookie carries httponly and Lax", $rememberCookies);
 
 // The author contact form honors the archive's panel settings (upstream
 // 3.5.91): a hidden panel, or one above the visitor's level, serves neither
@@ -821,6 +831,59 @@ $db->query("DELETE FROM fanfiction_account_resets");
 // Restore the fixture password so reruns and later sections stay consistent.
 $db->query("UPDATE fanfiction_authors SET password = '" . md5('memberpass123') . "' WHERE penname = 'OtherMember'");
 $db->query("DELETE FROM fanfiction_log WHERE log_type = 'LP'");
+
+// ---- 14. server-side remember-me expiry (3.5.91 port) -----------------------
+// A device token is revoked by logout, consumed by any password change, and
+// the retired uid/salt pair no longer authenticates even with valid values.
+function strip_session_cookie(string $jar): void {
+    $lines = file($jar, FILE_IGNORE_NEW_LINES) ?: array();
+    $kept = '';
+    foreach ($lines as $jarLine) {
+        if ($jarLine !== '' && strpos($jarLine, '#') !== 0 && preg_match("/\tPHPSESSID\t/", $jarLine) !== 1) $kept .= "$jarLine\n";
+    }
+    file_put_contents($jar, $kept);
+}
+
+// Logout revocation: a remember-me login followed by a logout in the same
+// session deletes the device row, so the token is worthless everywhere.
+$deviceJar = "$work/jar-device";
+$db->query("DELETE FROM fanfiction_account_devices");
+post("$base/user.php?action=login", array('submit' => 'submit', 'penname' => 'OtherMember', 'password' => 'memberpass123', 'cookiecheck' => '1'), $body, $status, $deviceJar);
+get("$base/user.php?action=logout", $body, $status, $deviceJar);
+strip_session_cookie($deviceJar);
+get("$base/user.php?action=login", $body, $status, $deviceJar);
+check("logout revokes the device token server-side",
+    (int) row_scalar($db, "SELECT COUNT(*) FROM fanfiction_account_devices") === 0
+    && $status === '200' && strpos((string) $body, 'id="pswd"') !== false);
+
+// Password change consumption: the remember cookie a member holds stops
+// authenticating once the password changes (the credential hash no longer
+// matches anything).
+$consumeJar = "$work/jar-consume";
+post("$base/user.php?action=login", array('submit' => 'submit', 'penname' => 'OtherMember', 'password' => 'memberpass123', 'cookiecheck' => '1'), $body, $status, $consumeJar);
+post("$base/user.php?action=editbio", array('submit' => 'Submit', 'password' => 'changed pw 99', 'password2' => 'changed pw 99', 'email' => 'other@fixture.local', 'realname' => 'Other'), $body, $status, $consumeJar);
+check("password change consumes the device row",
+    (int) row_scalar($db, "SELECT COUNT(*) FROM fanfiction_account_devices") === 0);
+strip_session_cookie($consumeJar);
+get("$base/user.php?action=login", $body, $status, $consumeJar);
+check("a token bound to old credentials no longer authenticates",
+    $status === '200' && strpos((string) $body, 'id="pswd"') !== false);
+// Restore the fixture password and clear any device rows the probes left.
+$db->query("UPDATE fanfiction_authors SET password = '" . md5('memberpass123') . "' WHERE penname = 'OtherMember'");
+$db->query("DELETE FROM fanfiction_account_devices");
+
+// The retired pair: the exact _useruid/_salt cookies that authenticated
+// before this port (uid plus md5(email . stored hash)) must now be inert,
+// and the response expires them.
+$legacyJar = "$work/jar-legacy";
+@unlink($legacyJar);
+$legacySalt = md5('other@fixture.local' . md5('memberpass123'));
+file_put_contents($legacyJar, "127.0.0.1\tFALSE\t/\tFALSE\t0\tfixture355key_useruid\t12\n"
+    . "127.0.0.1\tFALSE\t/\tFALSE\t0\tfixture355key_salt\t$legacySalt\n");
+get("$base/user.php?action=login", $body, $status, $legacyJar);
+check("the retired uid/salt pair no longer authenticates",
+    $status === '200' && strpos((string) $body, 'id="pswd"') !== false
+    && strpos((string) $body, 'A fatal MySQL error') === false);
 
 // ---- teardown ---------------------------------------------------------------
 if ($fails) {

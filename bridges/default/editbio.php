@@ -23,6 +23,9 @@
 // ----------------------------------------------------------------------
 
 if(!defined("_CHARSET")) exit( );
+// Maintenance fork (3.5.91 port): mirrors user/editbio.php - password
+// and email changes consume the bound devices and reset links.
+require_once("includes/account_security.php");
 if(!function_exists("random_char")) {
 
 function random_char($string)
@@ -125,7 +128,15 @@ function random_string ($charset_string, $length)
 				if($_POST['password'] == $_POST['password2']) {
 					// Maintenance fork (3.5.7 port): bcrypt or legacy md5.
 					$encryppassword = (ef_native_authortable() && ef_ensure_password_column()) ? ef_hash_password($_POST['password']) : md5($_POST['password']);
+					// Maintenance fork (3.5.91 port): the previous binding is
+					// read before the write so the devices and reset links
+					// bound to the old credentials can be consumed after it.
+					$efPreviousCredentials = ef_account_is_stock() ? dbassoc(dbquery("SELECT "._EMAILFIELD." as email, "._PASSWORDFIELD." as password FROM "._AUTHORTABLE." WHERE "._UIDFIELD." = '".(int)$uid."' LIMIT 1")) : null;
 					dbquery("UPDATE "._AUTHORTABLE." SET password='$encryppassword' WHERE uid = '$uid'");
+					if($efPreviousCredentials && $efPreviousCredentials['password'] !== $encryppassword) {
+						ef_account_revoke_credentials((int)$uid, $efPreviousCredentials['email'], $efPreviousCredentials['password']);
+						if((int)$uid === (int)USERUID) ef_account_device_forget(TABLEPREFIX, SITEKEY);
+					}
 				}
 				else $output .=  write_error(_PASSWORDTWICE);
 			}
@@ -168,7 +179,11 @@ function random_string ($charset_string, $length)
 				if($oldinfo['email'] != $rawemail) { // Need to reset the session and cookies in this case.
 					$storedhash = !empty($encryppassword) ? $encryppassword : $oldinfo['password'];
 					$_SESSION[SITEKEY."_salt"] = ef_session_salt($rawemail, $storedhash);
-					if(isset($_COOKIE[SITEKEY."_salt"])) setcookie(SITEKEY."_salt", ef_session_salt($rawemail, $storedhash), array('expires' => time()+60*60*24*30, 'path' => "/", 'httponly' => true, 'samesite' => 'Lax'));
+					// Maintenance fork (3.5.91 port): no _salt cookie exists
+					// anymore; an email change consumes the devices and reset
+					// links bound to the old email + password instead.
+					ef_account_revoke_credentials((int)$uid, $oldinfo['email'], $storedhash);
+					if((int)$uid === (int)USERUID) ef_account_device_forget(TABLEPREFIX, SITEKEY);
 				}
 			}
 			$output .= write_message(_ACTIONSUCCESSFUL."  ".(isset($_GET['uid']) ? _BACK2ADMIN : _BACK2ACCT));

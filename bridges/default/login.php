@@ -74,6 +74,10 @@ if(!defined("_LOGINCHECK")) exit( );
 			accessDenied( );
 		}
 		if(ef_verify_password($_POST['password'], $storedpassword)) {
+			// Maintenance fork (3.5.91 port): the account security helpers
+			// (device revoke below) load with the same early bootstrap as
+			// the password helpers.
+			require_once("includes/account_security.php");
 			// Maintenance fork (3.5.7 port): the upgrade only touches
 			// eFiction's own authors table, compare-and-swap so a row that
 			// changed mid-request is never overwritten, and the salt derives
@@ -82,13 +86,20 @@ if(!defined("_LOGINCHECK")) exit( );
 				$newhash = ef_hash_password($_POST['password']);
 				dbquery("UPDATE ".TABLEPREFIX."fanfiction_authors SET password = '".escapestring($newhash)."' WHERE uid = '".$passwd['uid']."' AND password = '".escapestring($storedpassword)."'");
 				$rerow = dbassoc(dbquery("SELECT "._PASSWORDFIELD." as password FROM "._AUTHORTABLE." WHERE "._UIDFIELD." = '".$passwd['uid']."'"));
-				if($rerow && !empty($rerow['password'])) $storedpassword = $rerow['password'];
+				if($rerow && !empty($rerow['password'])) {
+					// Maintenance fork (3.5.91 port): mirrors user/login.php -
+					// the upgrade consumes devices and reset links bound to
+					// the old credentials.
+					if($rerow['password'] !== $storedpassword) ef_account_revoke_credentials((int)$passwd['uid'], $passwd['email'], $storedpassword);
+					$storedpassword = $rerow['password'];
+				}
 			}
 			$salt = ef_session_salt($passwd['email'], $storedpassword);
-			if(isset($_POST['cookiecheck'])) {
-				setcookie($sitekey."_useruid", $passwd['uid'], array('expires' => time()+60*60*24*30, 'path' => "/", 'httponly' => true, 'samesite' => 'Lax'));
-				setcookie($sitekey."_salt", $salt, array('expires' => time()+60*60*24*30, 'path' => "/", 'httponly' => true, 'samesite' => 'Lax'));
-			}
+			// Maintenance fork (3.5.91 port): mirrors user/login.php - the
+			// remember-me pair is retired for the devices token.
+			$forgotDevice = ef_account_device_forget(TABLEPREFIX, $sitekey);
+			unset($_SESSION[$sitekey."_restored_device"]);
+			if($forgotDevice && !empty($_POST['cookiecheck'])) ef_account_device_issue($sitekey, array('uid' => $passwd['uid'], 'email' => $passwd['email'], 'password' => $storedpassword));
 			if(!isset($_SESSION)) session_start( );
 			// Maintenance fork: rotate the session id on privilege change so a
 			// planted session id cannot survive login (mirrors user/login.php).

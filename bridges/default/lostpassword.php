@@ -23,71 +23,101 @@
 // ----------------------------------------------------------------------
 
 if(!defined("_CHARSET")) exit( );
-if(!function_exists("random_char")) {
+// Maintenance fork (3.5.91 port): emailed passwords become one-time reset
+// links. The token is stored as a sha256 digest in
+// fanfiction_account_resets, bound to a credential hash of email+password,
+// so any password or email change consumes it, and it expires after 30
+// minutes. The old flow mailed a new password and wrote it before the
+// member acted, so anyone who knew an address could lock that member out.
+if(isMEMBER) accessDenied( );
+require_once(_BASEDIR."includes/account_security.php");
+require_once(_BASEDIR."includes/security_urls.php");
 
-function random_char($string)
-{
-	$length = strlen($string);
-	$position = mt_rand(0, $length - 1);
-	return ($string[$position]);
+$output = "<div id=\"pagetitle\">"._LOSTPASSWORD."</div>";
+// A bridge (non-stock author table) never enters the new flow: its account
+// lives in another service, so the member is pointed there instead.
+if(!ef_account_is_stock()) {
+	$output .= write_message("Use the password recovery form for the service that manages your account, or contact the archive administrator.");
+	return;
 }
-
-function random_string ($charset_string, $length)
-{
-	$return_string = random_char($charset_string);
-	for ($x = 1; $x < $length; $x++)
-	$return_string .= random_char($charset_string);
-	return $return_string;
+// Fork decision (same stance as ef_ensure_password_column): the storage
+// must exist for the flow to run. On a host that denies CREATE the reset
+// is refused with a clear message; the fork never falls back to mailing a
+// new password. update.php offers the table step to the administrator.
+if(!ef_ensure_account_security_tables()) {
+	$output .= write_error("Password resets are temporarily unavailable: the archive's database user cannot create the reset tables. Please contact the archive administrator.");
+	return;
 }
+$resetForm = "user.php?action=lostpassword";
+$isPost = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
+$token = $isPost ? ($_POST['reset_token'] ?? null) : ($_GET['reset'] ?? null);
+// No proxy headers are trusted; the address feeds the rate buckets only.
+$ip = (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+$generic = "If the address is eligible, we will email a password reset link. Check your inbox or contact the archive administrator.";
+$invalid = "This password reset link is invalid, expired, or already used. Request a new link.";
 
+if($isPost && !ef_csrf_verify()) {
+	$output .= write_error(_NOTAUTHORIZED);
+	return;
 }
-if($loggedin) accessDenied( );
-	$output = "<div id=\"pagetitle\">"._LOSTPASSWORD."</div>";
-
-	  if(isset($_POST['submit'])) {
-		  // Maintenance fork: the main copy's hardening, ported to the bridge —
-		  // escaped email (SQLi), a rate limit on LP log rows (no schema change,
-		  // five resets per address per hour), a uniform response that no longer
-		  // distinguishes known from unknown addresses (enumeration), and a
-		  // crypto-random reset password (upstream seeded mt_rand from the
-		  // request microtime, making it brute-forceable from the seed window).
-		  $recentresets = dbrow(dbquery("SELECT COUNT(*) FROM ".TABLEPREFIX."fanfiction_log WHERE log_type = 'LP' AND log_ip = ".ef_ip_log_key($_SERVER['REMOTE_ADDR'])." AND log_timestamp > (NOW() - INTERVAL 1 HOUR)"));
-		  $recentresets = is_array($recentresets) ? (int) reset($recentresets) : 0;
-		  $result = dbquery("SELECT "._UIDFIELD." as uid, "._PENNAMEFIELD." as penname FROM "._AUTHORTABLE." WHERE email = '".strtolower(escapestring(descript($_POST['email'])))."'");
-		  list($uid, $penname) = dbrow($result);
-		  if($recentresets >= 5 || dbnumrows($result) == 0) $output .= write_message(_PASSWORDSENT);
-		  else {
-			include("includes/emailer.php");
-			$charset = '23456789' . 'abcdefghijkmnpqrstuvwxyz' . 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-			$pass = '';
-			for($i = 0; $i < 10; $i++) $pass .= $charset[random_int(0, strlen($charset) - 1)];
-			// Maintenance fork (3.5.7 port): bcrypt only when the write target
-			// is the native authors table and the column allows it.
-			$encryppass = (ef_native_authortable() && ef_ensure_password_column()) ? ef_hash_password($pass) : md5($pass);
-			$subject = _NEWPWDSUB;
-			$mailtext = sprintf(_NEWPWDMSG, $pass);
-
-
-			$result = sendemail($penname, $_POST['email'], $sitename, $siteemail, $subject, $mailtext, "html");
-			// Maintenance fork: the reset rate limit counts every mailed
-			// reset, independent of the site logging setting.
-			dbquery("INSERT INTO ".TABLEPREFIX."fanfiction_log (`log_action`, `log_uid`, `log_ip`, `log_type`, `log_timestamp`) VALUES('password reset', '".$uid."', ".ef_ip_log_key($_SERVER['REMOTE_ADDR']).", 'LP', NOW())");
-			if($result) {
-				$output .= write_message(_PASSWORDSENT);
-				dbquery("UPDATE "._AUTHORTABLE." SET password='$encryppass' WHERE uid = '".$uid."'");
-			}
-			else $output .=  write_message(_EMAILFAILED);
-			if($logging)
-				dbquery("INSERT INTO ".TABLEPREFIX."fanfiction_log (`log_action`, `log_uid`, `log_ip`, `log_type`) VALUES('".escapestring(sprintf(_LOG_LOST_PASSWORD, $penname, $uid, ($result ? _YES : _NO)))."', '$uid', INET_ATON('".$_SERVER['REMOTE_ADDR']."'), 'LP')");
-
+if($token !== null) {
+	if(!ef_account_token_valid($token)) { $output .= write_error($invalid); return; }
+	if($isPost) {
+		if(!ef_account_reset_limit('redeem:ip:'.$ip, 30) || !ef_account_reset_limit('redeem:token:'.$token, 8)) {
+			$output .= write_error($invalid);
+			return;
+		}
+		$plain = $_POST['password'] ?? null;
+		if(!is_string($plain) || strlen($plain) < 8 || strlen($plain) > 72 || strpos($plain, "\0") !== false || $plain !== ($_POST['password2'] ?? null)) {
+			$output .= write_error('Use matching passwords of 8 to 72 bytes.');
+		} elseif(ef_account_reset_apply($token, $plain)) {
+			$output .= write_message('Your password has been changed. <a href="user.php?action=login">Log in</a> with the new password.');
+			return;
+		} else {
+			$output .= write_error($invalid);
+			return;
 		}
 	}
-	else {
-		$output .= "<form method=\"POST\" enctype=\"multipart/form-data\" action=\"user.php?action=lostpassword\">
-		<table align=\"center\" width=\"300\">
-		<tr><td>"._ENTEREMAIL."</td></tr>
-		<tr><td><INPUT  type=\"text\" class=\"textbox=\" name=\"email\"> <INPUT type=\"submit\" class=\"button\" name=\"submit\" value=\""._SUBMIT."\"></form>
-		</td></tr></table>";
-	}
+	// GET only displays a form; link scanners cannot consume a reset.
+	$output .= '<form method="post" action="'.$resetForm.'">'.ef_csrf_field().
+		'<input type="hidden" name="reset_token" value="'.$token.'">'.
+		'<label>New password <input type="password" name="password" autocomplete="new-password" required></label><br>'.
+		'<label>Confirm new password <input type="password" name="password2" autocomplete="new-password" required></label><br>'.
+		'<button type="submit">Set password</button></form>';
+	return;
+}
 
-?>
+if($isPost) {
+	$output .= write_message($generic);
+	$email = is_string($_POST['email'] ?? null) ? trim($_POST['email']) : '';
+	if(!ef_account_reset_limit('request:ip:'.$ip, 12) || strlen($email) > 254 || !filter_var($email, FILTER_VALIDATE_EMAIL)) return;
+	if(!ef_account_reset_limit('request:email:'.strtolower($email), 3)) return;
+	// Only the configured archive URL is trusted, never the request Host.
+	$base = ef_security_site_base($ef_security_site_url ?? $url ?? '');
+	if($base === null || !ef_ensure_password_column()) return;
+	$accounts = ef_account_reset_account($email);
+	if(!$accounts || count($accounts) !== 1) return;
+	$account = $accounts[0];
+	if(!ef_account_reset_limit('request:uid:'.$account['uid'], 3)) return;
+	$token = ef_account_reset_issue($account);
+	if($token === null) return;
+	include("includes/emailer.php");
+	$link = $base.'/'.$resetForm.'&reset='.$token;
+	$result = sendemail($account['penname'], $account['email'], $sitename, $siteemail, 'Password reset link',
+		"Open this one-time link within 30 minutes to choose a new password:\n\n".$link.
+		"\n\nIf you did not request a reset, you can ignore this email. Your password has not changed.");
+	// A link whose mail did not leave the building must not stay redeemable.
+	if(!$result) ef_account_reset_remove($token);
+	// Maintenance fork: the LP audit rows keep the shape the fork's log
+	// always had. The old COUNT-based per-address throttle is retired here;
+	// the bucket table above limits requests and redemptions instead, so
+	// the two limiters never fight.
+	dbquery("INSERT INTO ".TABLEPREFIX."fanfiction_log (`log_action`, `log_uid`, `log_ip`, `log_type`, `log_timestamp`) VALUES('password reset', '".(int)$account['uid']."', ".ef_ip_log_key($ip).", 'LP', NOW())");
+	if($logging)
+		dbquery("INSERT INTO ".TABLEPREFIX."fanfiction_log (`log_action`, `log_uid`, `log_ip`, `log_type`) VALUES('".escapestring(sprintf(_LOG_LOST_PASSWORD, $account['penname'], $account['uid'], ($result ? _YES : _NO)))."', '".(int)$account['uid']."', ".ef_ip_log_key($ip).", 'LP')");
+	return;
+}
+$output .= '<form method="post" action="'.$resetForm.'">'.ef_csrf_field().
+	'<label>'._ENTEREMAIL.' <input type="email" name="email" autocomplete="email" required></label> '.
+	'<button type="submit">'._SUBMIT.'</button></form>';
+

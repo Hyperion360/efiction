@@ -144,11 +144,20 @@ foreach (array('user/login.php', 'includes/get_session_vars.php') as $f) {
 // gates): the bridge's uid cookie passes isNumber before SQL, and the
 // bridge's lost-password escapes the email and never seeds mt_srand.
 $bridgeSession = file_get_contents($root . '/bridges/default/get_session_vars.php');
-check('bridge get_session_vars gates the uid cookie with isNumber',
-    strpos($bridgeSession, 'isNumber($_COOKIE[$sitekey."_useruid"])') !== false);
+check('bridge session bootstrap carries the device contract',
+    strpos($bridgeSession, 'ef_account_device_lookup($sitekey, $efDeviceDigest)') !== false
+        && strpos($bridgeSession, 'ef_account_clear_legacy($sitekey)') !== false
+        && strpos($bridgeSession, '_COOKIE[$sitekey."_useruid"]') === false);
 $bridgeLost = file_get_contents($root . '/bridges/default/lostpassword.php');
-check('bridge lost-password escapes the email before SQL',
-    strpos($bridgeLost, "escapestring(descript(\$_POST['email']))") !== false);
+check('bridge lost-password carries the reset-link flow',
+    strpos($bridgeLost, 'ef_account_reset_issue($account)') !== false
+        && strpos($bridgeLost, 'ef_account_is_stock()') !== false
+        && strpos($bridgeLost, "md5(\$pass)") === false
+        && strpos($bridgeLost, "SET password='\$encryppass'") === false);
+$bridgeLogin = file_get_contents($root . '/bridges/default/login.php');
+check('bridge login remembers through the device token only',
+    strpos($bridgeLogin, 'ef_account_device_forget(TABLEPREFIX, $sitekey)') !== false
+        && strpos($bridgeLogin, 'setcookie($sitekey."_useruid"') === false);
 // Item 64 (official 3.5.82/3.5.83/3.5.84 ports): search wildcards are
 // literal (explicit ESCAPE '!' clauses), full-text search reads only
 // validated chapter text through EXISTS, unknown modes are refused, and
@@ -329,21 +338,31 @@ $sessionProbe = 'require $argv[1]."/includes/security_cookies.php";'
     . 'echo ($p["httponly"] === true && $p["samesite"] === "Lax" && ini_get("session.use_strict_mode") === "1" && ini_get("session.use_trans_sid") === "0") ? "yes" : "no";';
 check('hardened session starter applies the cookie flag set',
     shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($sessionProbe) . ' ' . escapeshellarg($root)) === 'yes');
-$rememberProbe = 'require $argv[1]."/includes/security_cookies.php";'
-    . '$_COOKIE = array("k_useruid" => "stale", "k_salt" => "stale");'
-    . 'ef_security_remember("k", "7", "s");'
-    . '$remember = ($_COOKIE["k_useruid"] === "7" && $_COOKIE["k_salt"] === "s");'
-    . 'ef_security_remember("k");'
-    . 'echo ($remember && !isset($_COOKIE["k_useruid"]) && !isset($_COOKIE["k_salt"])) ? "yes" : "no";';
-check('remember pair sets its cookie values and clears on empty uid',
-    shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($rememberProbe) . ' ' . escapeshellarg($root)) === 'yes');
+// 3.5.91 port: the remember-me contract is the device token. The cookie
+// setter lives in account_security.php (DB-backed issuance is pinned by
+// security.php over HTTP); the probe pins the clear semantics and the
+// legacy-pair expiry in a fresh process.
+$deviceProbe = 'require $argv[1]."/includes/account_security.php";'
+    . '$_COOKIE = array("k_useruid" => "stale", "k_salt" => "stale", "k_remember" => "tok");'
+    . '$_SESSION = array("k_device" => "digest");'
+    . 'ef_account_clear_legacy("k");'
+    . '$legacyGone = !isset($_COOKIE["k_useruid"]) && !isset($_COOKIE["k_salt"]);'
+    . '$_SESSION["k_device"] = "digest";'
+    . 'ef_account_clear_session("k");'
+    . '$sessionGone = !isset($_SESSION["k_device"]) && !isset($_SESSION["k_useruid"]) && !isset($_SESSION["k_salt"]);'
+    . 'echo ($legacyGone && $sessionGone) ? "yes" : "no";';
+check('device contract clears the legacy pair and the device session keys',
+    shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($deviceProbe) . ' ' . escapeshellarg($root)) === 'yes');
 $cookiesSrc = file_get_contents($root . '/includes/security_cookies.php');
-check('remember pair and session cookie carry the hardened flag set',
-    strpos($cookiesSrc, "'secure' => ef_security_https()") !== false
-        && strpos($cookiesSrc, "'httponly' => true") !== false
-        && strpos($cookiesSrc, "'samesite' => 'Lax'") !== false
+$deviceCookieSrc = file_get_contents($root . '/includes/account_security.php');
+check('session and device cookies carry the hardened flag set',
+    strpos($cookiesSrc, "'cookie_httponly' => \$params['httponly']") !== false
+        && strpos($cookiesSrc, "'cookie_samesite' => \$params['samesite']") !== false
         && strpos($cookiesSrc, "'use_strict_mode' => 1") !== false
-        && strpos($cookiesSrc, "'use_trans_sid' => 0") !== false);
+        && strpos($cookiesSrc, "'use_trans_sid' => 0") !== false
+        && strpos($deviceCookieSrc, "'secure' => ef_security_https()") !== false
+        && strpos($deviceCookieSrc, "'httponly' => true") !== false
+        && strpos($deviceCookieSrc, "'samesite' => 'Lax'") !== false);
 $contactSrc = file_get_contents($root . '/contact.php');
 check('contact mail embeds only whitelisted escaped origins',
     strpos($contactSrc, "ef_security_report_path(\$_POST['reportpage']") !== false
@@ -356,10 +375,17 @@ check('header starts sessions through the hardened starter',
     strpos($headerSrc, 'ef_security_start_session()') !== false
         && strpos($headerSrc, "ini_set('session.cookie_httponly'") === false);
 $loginSrc = file_get_contents($root . '/user/login.php');
-check('login remember-me pair goes through the hardened helper',
-    strpos($loginSrc, "ef_security_remember(\$sitekey, \$passwd['uid'], \$salt)") !== false
-        && strpos($loginSrc, 'else ef_security_remember($sitekey);') !== false
-        && strpos($loginSrc, 'setcookie($sitekey."_useruid"') === false);
+check('login remembers through the device token only',
+    strpos($loginSrc, 'ef_account_device_forget(TABLEPREFIX, $sitekey)') !== false
+        && strpos($loginSrc, "ef_account_device_issue(\$sitekey, array('uid' => \$passwd['uid']") !== false
+        && strpos($loginSrc, 'setcookie($sitekey."_useruid"') === false
+        && strpos($loginSrc, 'setcookie($sitekey."_salt"') === false
+        && strpos($loginSrc, 'ef_account_revoke_credentials((int)$passwd[\'uid\'], $passwd[\'email\'], $storedpassword)') !== false);
+check('session bootstrap reads the device token, not the legacy pair',
+    strpos(file_get_contents($root . '/includes/get_session_vars.php'), 'ef_account_device_lookup($sitekey, $efDeviceDigest)') !== false
+        && strpos(file_get_contents($root . '/includes/get_session_vars.php'), 'ef_account_clear_legacy($sitekey)') !== false
+        && strpos(file_get_contents($root . '/includes/get_session_vars.php'), '_COOKIE[$sitekey."_useruid"]') === false
+        && strpos(file_get_contents($root . '/user/logout.php'), 'ef_account_device_forget(') !== false);
 check('user and logout pages start sessions through the hardened starter',
     strpos(file_get_contents($root . '/user.php'), 'ef_security_start_session()') !== false
         && strpos(file_get_contents($root . '/user/logout.php'), 'ef_security_start_session()') !== false

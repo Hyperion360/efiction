@@ -23,48 +23,64 @@
 // ----------------------------------------------------------------------
 
 if(!defined("_CHARSET")) exit( );
-// Get session variables from cookie data if not logged in.
-// To bridge to another program replace (or add to) this information with the bridge to your other script.  See examples in the includes/bridges/ folder.
-// Maintenance fork: the remember-me uid cookie is attacker-controlled and is
-// interpolated into the query below before the salt is compared, so upstream
-// a crafted cookie injected SQL on every page load (the same hole the main
-// includes/get_session_vars.php copy fixed). Only a numeric uid may reach
-// the statement; anything else is treated as not logged in. The salt compare
-// is timing-safe.
-	if (!empty($_COOKIE[$sitekey."_useruid"]) && isNumber($_COOKIE[$sitekey."_useruid"])) {
-		$userdata = dbassoc(dbquery("SELECT ap.*, "._UIDFIELD." as uid, "._PENNAMEFIELD." as penname, "._EMAILFIELD." as email, "._PASSWORDFIELD." as password FROM "._AUTHORTABLE." LEFT JOIN ".$tableprefix."fanfiction_authorprefs as ap ON ap.uid = "._UIDFIELD." WHERE "._UIDFIELD." = '".$_COOKIE[$sitekey."_useruid"]."'"));
-		// Maintenance fork (3.5.7 port): upstream added email and hash with
-		// '+', which TypeErrors on PHP 8; the salt is their concatenation,
-		// matching includes/get_session_vars.php.
-		if($userdata && $userdata['level'] != -1 && hash_equals(md5($userdata['email'].$userdata['password']), (string) $_COOKIE[$sitekey.'_salt'])) {
+// Get session variables from session or remember-me device data.
+// Maintenance fork (3.5.91 port): the remember-me cookie pair (_useruid and
+// _salt, both derived from database values) is retired. A login with the
+// remember-me checkbox now issues a random token in a single cookie; its
+// sha256 digest lives in fanfiction_account_devices with a 30-day
+// server-side expiry, bound to a credential hash of email+password so any
+// password or email change consumes the device. The pair's cookies are
+// expired wherever they are still seen. Database-derived values can no
+// longer forge a login cookie; the session salt check stays as the
+// in-session validity proof.
+require_once(_BASEDIR."includes/account_security.php");
+ef_account_clear_legacy($sitekey);
+$efSessionUid = (int)($_SESSION[$sitekey.'_useruid'] ?? 0);
+$efSessionSalt = $_SESSION[$sitekey.'_salt'] ?? null;
+$efRememberCookie = $_COOKIE[$sitekey.'_remember'] ?? null;
+$efRestoredDevice = $_SESSION[$sitekey.'_restored_device'] ?? null;
+$efDevice = null;
+$efDeviceDigest = null;
+if(ef_account_is_stock() && !defined('USERUID')) {
+	if($efSessionUid && ef_account_token_valid($efRestoredDevice)) $efDeviceDigest = $efRestoredDevice;
+	elseif(!$efSessionUid && ef_account_token_valid($efRememberCookie)) $efDeviceDigest = hash('sha256', $efRememberCookie);
+	if($efDeviceDigest !== null) $efDevice = ef_account_device_lookup($sitekey, $efDeviceDigest);
+}
+$efAccountUid = $efSessionUid ?: (int)($efDevice['uid'] ?? 0);
+if($efAccountUid && !defined('USERUID')) {
+	$userdata = dbassoc(dbquery("SELECT ap.*, "._UIDFIELD." as uid, "._PENNAMEFIELD." as penname, "._EMAILFIELD." as email, "._PASSWORDFIELD." as password FROM "._AUTHORTABLE." LEFT JOIN ".TABLEPREFIX."fanfiction_authorprefs as ap ON ap.uid = "._UIDFIELD." WHERE "._UIDFIELD." = '".(int)$efAccountUid."'"));
+	$efValidDevice = $userdata && $efDevice && (int)$efDevice['uid'] === $efAccountUid
+		&& hash_equals($efDevice['credential'], ef_account_credential($userdata['email'], $userdata['password']));
+	$efValidSession = $userdata && is_string($efSessionSalt) && hash_equals(ef_session_salt($userdata['email'], $userdata['password']), $efSessionSalt)
+		&& ($efRestoredDevice === null || $efValidDevice);
+	if($userdata && (int)($userdata['level'] ?? 0) !== -1 && ($efSessionUid ? $efValidSession : ($efValidDevice && session_regenerate_id(true)))) {
+		if(!$efSessionUid) {
+			// Device promotion: the session carries the proof from here on,
+			// and the same device can no longer restore a second session.
+			$_SESSION[$sitekey.'_useruid'] = $efAccountUid;
+			$_SESSION[$sitekey.'_salt'] = ef_session_salt($userdata['email'], $userdata['password']);
+			$_SESSION[$sitekey.'_device'] = $_SESSION[$sitekey.'_restored_device'] = $efDeviceDigest;
+		}
 		define("USERUID", $userdata['uid']);
 		define("USERPENNAME", $userdata['penname']);
+		// the following line fixes missing authorpref rows
+		if(empty($userdata['userskin'])) dbquery("INSERT INTO ".TABLEPREFIX."fanfiction_authorprefs(uid, userskin, storyindex, sortby, tinyMCE) VALUES('".$userdata['uid']."', '$defaultskin', '$displayindex', '$defaultsort', '$tinyMCE')");
 		if(!isset($_SESSION[$sitekey."_skin"]) && !empty($userdata['userskin'])) $siteskin = $userdata['userskin'];
 		else if(isset($_SESSION[$sitekey."_skin"])) $siteskin = $_SESSION[$sitekey."_skin"];
 		else $siteskin = $defaultskin;
-		define("uLEVEL", $userdata['level']);
+		define("uLEVEL", (int)($userdata['level'] ?? 0));
 		define("isADMIN", uLEVEL > 0 ? true : false);
 		define("isMEMBER", true);
-		if(!isset($_SESSION[$sitekey."_agecontsent"])) $ageconsent = $userdata['ageconsent'];
+		if(empty($_SESSION[$sitekey."_agecontsent"])) $ageconsent = $userdata['ageconsent'] ?? false;
 		else $ageconsent = $_SESSION[$sitekey."_agecontsent"];
 	}
 }
-if(!empty($_SESSION[$sitekey."_useruid"]) && isNumber($_SESSION[$sitekey."_useruid"]) && !defined("USERUID")) {
-	$userdata = dbassoc(dbquery("SELECT ap.*, "._UIDFIELD." as uid, "._PENNAMEFIELD." as penname, "._EMAILFIELD." as email, "._PASSWORDFIELD." as password FROM "._AUTHORTABLE." LEFT JOIN ".$tableprefix."fanfiction_authorprefs as ap ON ap.uid = "._UIDFIELD." WHERE "._UIDFIELD." = '".$_SESSION[$sitekey."_useruid"]."'"));
-	if($userdata && $userdata['level'] != -1 && hash_equals(md5($userdata['email'].$userdata['password']), (string) $_SESSION[$sitekey.'_salt'])) {
-		define("USERUID", $userdata['uid']);
-		define("USERPENNAME", $userdata['penname']);
-		if(!isset($_SESSION[$sitekey."_skin"]) && !empty($userdata['userskin'])) $siteskin = $userdata['userskin'];
-		else if(isset($_SESSION[$sitekey."_skin"])) $siteskin = $_SESSION[$sitekey."_skin"];
-		else $siteskin = $defaultskin;
-		define("uLEVEL", $userdata['level']);
-		define("isADMIN", uLEVEL > 0 ? true : false);
-		define("isMEMBER", true);
-		if(!isset($_SESSION[$sitekey."_agecontsent"])) $ageconsent = $userdata['ageconsent'];
-		else $ageconsent = $_SESSION[$sitekey."_agecontsent"];
-	}
+if(!defined('USERUID')) {
+	unset($_SESSION[$sitekey.'_useruid'], $_SESSION[$sitekey.'_salt'], $_SESSION[$sitekey.'_device'], $_SESSION[$sitekey.'_restored_device']);
+	if($efRememberCookie !== null) ef_account_cookie($sitekey, '_remember', '', time() - 86400);
 }
-if(!defined("USERUID")) define("USERUID", false);
+unset($efSessionUid, $efSessionSalt, $efRememberCookie, $efRestoredDevice, $efDevice, $efDeviceDigest, $efAccountUid, $efValidDevice, $efValidSession);
+if(!defined("USERUID")) define("USERUID", 0);
 if(!defined("USERPENNAME")) define("USERPENNAME", false);
 if(!defined("uLEVEL")) define("uLEVEL", 0);
 if(!defined("isMEMBER")) define("isMEMBER", false);

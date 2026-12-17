@@ -4,6 +4,12 @@ if(!defined("_LOGOUTCHECK")) exit( );
 	include("config.php");
 	include("includes/queries.php");
 	session_start( );
+	// Maintenance fork (3.5.91 port): mirrors user/logout.php - the
+	// remember-me token is revoked server-side before the sweeps.
+	require_once("includes/account_security.php");
+	$efLogoutSettings = ef_account_db('SELECT tableprefix FROM '.$settingsprefix.'fanfiction_settings WHERE sitekey = ?', array($sitekey), true);
+	if(isset($efLogoutSettings[0])) ef_account_device_forget($efLogoutSettings[0]['tableprefix'], $sitekey);
+	else ef_account_clear_legacy($sitekey);
 	foreach ($_SESSION as $VarName => $Value)  { 
 		if(substr($VarName, 0, strlen($sitekey)) == $sitekey) {
 			if(strpos($VarName, "skin")) continue;

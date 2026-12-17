@@ -90,6 +90,10 @@
 			exit( );
 		}
 		if(ef_verify_password($_POST['password'], $storedpassword)) {
+			// Maintenance fork (3.5.91 port): the account security helpers
+			// (device revoke below) load with the same early bootstrap as
+			// the password helpers.
+			require_once(_BASEDIR."includes/account_security.php");
 			// Maintenance fork (3.5.7 port): transparent md5-to-bcrypt upgrade
 			// on the first successful login; if the column cannot be widened
 			// the row keeps its valid md5 (never a truncated bcrypt), and a
@@ -103,16 +107,27 @@
 				// stored after the attempt.
 				dbquery("UPDATE ".TABLEPREFIX."fanfiction_authors SET password = '".escapestring($newhash)."' WHERE uid = '".$passwd['uid']."' AND password = '".escapestring($storedpassword)."'");
 				$rerow = dbassoc(dbquery("SELECT "._PASSWORDFIELD." as password FROM "._AUTHORTABLE." WHERE "._UIDFIELD." = '".$passwd['uid']."'"));
-				if($rerow && !empty($rerow['password'])) $storedpassword = $rerow['password'];
+				if($rerow && !empty($rerow['password'])) {
+					// Maintenance fork (3.5.91 port): the upgrade changed the
+					// stored hash, so devices and reset links bound to the old
+					// credentials are consumed (their credential hash no
+					// longer matches anything).
+					if($rerow['password'] !== $storedpassword) ef_account_revoke_credentials((int)$passwd['uid'], $passwd['email'], $storedpassword);
+					$storedpassword = $rerow['password'];
+				}
 			}
 			$salt = ef_session_salt($passwd['email'], $storedpassword);
-			// Maintenance fork (3.5.89 port): the remember-me pair carries
-			// the session cookie's flags (httponly, Lax, Secure on HTTPS),
-			// and a login without the checkbox retires any pair an earlier
-			// visit left behind.
+			// Maintenance fork (3.5.91 port): the remember-me pair (_useruid
+			// and _salt cookies, both derived from database values) is
+			// retired. Any login forgets the device an earlier visit issued
+			// and expires the old pair's cookies; only a login with the
+			// checkbox issues a fresh random token whose digest lives in
+			// fanfiction_account_devices with a 30-day server-side expiry,
+			// bound to the current email and stored hash.
 			require_once(__DIR__.'/../includes/security_cookies.php');
-			if(isset($_POST['cookiecheck'])) ef_security_remember($sitekey, $passwd['uid'], $salt);
-			else ef_security_remember($sitekey);
+			$forgotDevice = ef_account_device_forget(TABLEPREFIX, $sitekey);
+			unset($_SESSION[$sitekey."_restored_device"]);
+			if($forgotDevice && !empty($_POST['cookiecheck'])) ef_account_device_issue($sitekey, array('uid' => $passwd['uid'], 'email' => $passwd['email'], 'password' => $storedpassword));
 			ef_security_start_session();
 			// Maintenance fork: the pre-authentication session id is replaced
 			// on promotion so a planted session id cannot survive login.

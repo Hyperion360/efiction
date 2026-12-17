@@ -415,11 +415,14 @@ if [ "$MODE" = "fresh" ]; then
 	check_status "step 3 POST without secret is denied (403)" 403 "$status"
 	check "step 3 denied attempt created no tables" [ "$(table_count)" = "$TABLES_BEFORE" ]
 
-	# step 3: the remaining 26 content tables.
+	# step 3: the remaining 26 content tables, plus the fork's three account
+	# security tables (3.5.91 port: one-time reset links, remember-me
+	# devices, reset rate buckets).
 	status=$(http_post "/install/install.php?step=3" "install=automatic&csrf=$CSRF&install_secret=$ADMIN_SECRET")
 	check_status "step 3 automatic install returns 200" 200 "$status"
 	check_no_php_errors "step 3 has no PHP errors"
-	check "install created all 27 tables" [ "$(table_count)" -eq 27 ]
+	check "install created all 30 tables" [ "$(table_count)" -eq 30 ]
+	check "install creates the account security tables" [ "$(mysql_q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '$DB_NAME' AND table_name IN ('fanfiction_account_resets','fanfiction_account_reset_limits','fanfiction_account_devices')" | tail -1)" = "3" ]
 
 	# steps 4 to 8: fixture data (panels, links, blocks, messages, fields).
 	for step in 4 5 6 7 8; do
@@ -623,6 +626,26 @@ else
 	check "preserved data hash unchanged after replacement" [ "$DATA_AFTER_SMOKE" = "$(db_hash --no-create-info fanfiction_authors fanfiction_stories fanfiction_chapters fanfiction_ratings)" ]
 	check "config hash unchanged after replacement" [ "$CONFIG_BEFORE" = "$("$PHP_BIN" -r 'echo hash_file("sha256", $argv[1]);' "$WEB/config.php")" ]
 	check "story files hash unchanged after replacement" [ "$FILES_BEFORE" = "$("$PHP_BIN" "$SCRIPT_DIR/hash-tree.php" "$WEB/stories")" ]
+
+	# 3.5.91 port: on an upgraded archive the account security tables are
+	# created lazily by the first lost-password request (no in-place schema
+	# migration), and the request never writes a password before the member
+	# acts. Mail is unavailable here, so any issued link is removed again;
+	# the fixture password must survive the request byte-identically. The
+	# anonymous jar: the login jar above is a member session, and members
+	# are denied the panel.
+	status=$(http_get "/user.php?action=lostpassword" "$ANON_JAR")
+	check_contains "upgraded lost-password form renders" "name=\"email\"" "$BODY"
+	check_no_php_errors "upgraded lost-password form has no PHP errors"
+	LP_CSRF=$(csrf_from_body)
+	FIXTURE_HASH_BEFORE_RESET=$(mysql_q "SELECT password FROM \`$DB_NAME\`.\`fanfiction_authors\` WHERE penname = 'FixtureAdmin'" | tail -1)
+	status=$(http_post "/user.php?action=lostpassword" "submit=Submit&csrf=$LP_CSRF&email=admin%40fixture.local" "$ANON_JAR")
+	check_no_php_errors "upgraded lost-password request has no PHP errors"
+	ACCT_TABLES=$(mysql_q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '$DB_NAME' AND table_name LIKE 'fanfiction_account_%'" | tail -1)
+	check "upgrade flow creates the account tables lazily" [ "$ACCT_TABLES" = "3" ]
+	FIXTURE_HASH_AFTER_RESET=$(mysql_q "SELECT password FROM \`$DB_NAME\`.\`fanfiction_authors\` WHERE penname = 'FixtureAdmin'" | tail -1)
+	check "upgrade flow writes no password on a reset request" [ "$FIXTURE_HASH_BEFORE_RESET" = "$FIXTURE_HASH_AFTER_RESET" ]
+	mysql_q "DELETE FROM \`$DB_NAME\`.\`fanfiction_account_resets\`" >/dev/null 2>&1 || true
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

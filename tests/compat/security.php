@@ -475,13 +475,21 @@ if (!empty($adminCsrf)) {
 	check("tokened classifications type delete executes", false);
 }
 
-// Lost-password responses no longer distinguish known from unknown mail.
-// (Both addresses must pass validEmail, or the panel rejects the input
-// before the uniform branch.)
-post("$base/user.php?action=lostpassword", array('submit' => 'Submit', 'email' => 'nobody@example.com'), $body, $status);
-$unknownMail = strpos((string) $body, 'A new password has been sent to your e-mail address.') !== false;
-post("$base/user.php?action=lostpassword", array('submit' => 'Submit', 'email' => 'somebody-else@example.com'), $body, $status);
-check("lost-password response is uniform", $unknownMail && strpos((string) $body, 'A new password has been sent to your e-mail address.') !== false);
+// Lost-password responses no longer distinguish known from unknown mail,
+// and the 3.5.91 port replaced the mailed password with a reset link: both
+// addresses get the identical generic message, no mail, and no write. The
+// POST now also requires the session token, so the form is fetched first.
+$postFixGeneric = 'If the address is eligible, we will email a password reset link.';
+get("$base/user.php?action=lostpassword", $body, $status, $guestJar);
+preg_match("/name=['\"]csrf['\"] value=['\"]([0-9a-f]{64})['\"]/", (string) $body, $lpCsrf);
+check("lost-password form carries a session token", isset($lpCsrf[1]));
+post("$base/user.php?action=lostpassword", array('submit' => 'Submit', 'csrf' => $lpCsrf[1] ?? '', 'email' => 'nobody@example.com'), $body, $status, $guestJar);
+$unknownMail = strpos((string) $body, $postFixGeneric) !== false;
+post("$base/user.php?action=lostpassword", array('submit' => 'Submit', 'csrf' => $lpCsrf[1] ?? '', 'email' => 'somebody-else@example.com'), $body, $status, $guestJar);
+check("lost-password response is uniform", $unknownMail && strpos((string) $body, $postFixGeneric) !== false);
+check("lost-password panel creates its storage tables lazily",
+    (int) row_scalar($db, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()"
+        . " AND table_name IN ('fanfiction_account_resets', 'fanfiction_account_reset_limits', 'fanfiction_account_devices')") === 3);
 // Both probe posts counted toward the rate limit; clear them so later runs
 // and the harness's own flows are unaffected.
 $db->query("DELETE FROM fanfiction_log WHERE log_type = 'LP' AND log_ip = INET_ATON('127.0.0.1')");
@@ -534,23 +542,20 @@ get("$base/user.php", $body, $status, $cookieJar);
 check("remember-me cookie authenticates against the bcrypt row",
     $status === '200' && strpos((string) $body, 'name="pswd"') === false);
 
-// Task 4: the remaining password-write sites issue bcrypt too. The
-// lost-password flow only stores the new hash when the mail actually went
-// out, so both arms are asserted: mail delivered -> bcrypt row; mail
-// unavailable in the harness -> the row keeps its VALID md5 (a broken or
-// truncated hash must never land).
+// Task 4 (3.5.91 port): the lost-password request must never write a
+// password before the member acts. The harness cannot deliver mail, so the
+// issued link is removed again and the row must be byte-identical to
+// before; a reset row, if any, holds only a 64-hex digest.
 $memberEmail = (string) row_scalar($db, "SELECT email FROM fanfiction_authors WHERE penname = 'OtherMember'");
-post("$base/user.php?action=lostpassword", array('submit' => 'Submit', 'email' => $memberEmail), $body, $status);
-if (strpos((string) $body, "A new password has been sent") !== false) {
-    check("lost-password reset issues bcrypt",
-        strncmp((string) row_scalar($db, "SELECT password FROM fanfiction_authors WHERE penname = 'OtherMember'"), '$2y$', 4) === 0);
-    // The mailed password is random; restore the known one for what follows.
-    $db->query("UPDATE fanfiction_authors SET password = '" . md5('memberpass123') . "' WHERE penname = 'OtherMember'");
-} else {
-    $lprow = (string) row_scalar($db, "SELECT password FROM fanfiction_authors WHERE penname = 'OtherMember'");
-    check("lost-password with mail unavailable keeps a valid hash",
-        $lprow === md5('memberpass123') || strncmp($lprow, '$2y$', 4) === 0);
-}
+$hashBeforeReset = (string) row_scalar($db, "SELECT password FROM fanfiction_authors WHERE penname = 'OtherMember'");
+post("$base/user.php?action=lostpassword", array('submit' => 'Submit', 'csrf' => $lpCsrf[1] ?? '', 'email' => $memberEmail), $body, $status, $guestJar);
+$lprow = (string) row_scalar($db, "SELECT password FROM fanfiction_authors WHERE penname = 'OtherMember'");
+$lpTokenRows = (int) row_scalar($db, "SELECT COUNT(*) FROM fanfiction_account_resets");
+check("lost-password request writes no password and issues only a digest token",
+    $lprow === $hashBeforeReset
+    && ($lpTokenRows === 0 || strlen((string) row_scalar($db, "SELECT token FROM fanfiction_account_resets")) === 64));
+$db->query("DELETE FROM fanfiction_account_resets");
+$db->query("DELETE FROM fanfiction_log WHERE log_type = 'LP'");
 
 // Admin-forced reset stores the hash before mailing, so it is deterministic.
 post("$base/admin.php?action=members", array('confirm' => 'yes', 'release' => '12', 'csrf' => $adminCsrf[1]), $body, $status, $adminJar);
@@ -735,6 +740,87 @@ check("news editor refuses a nonexistent id without PHP errors",
     preg_match('/<(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body) !== 1 && strpos((string) $body, 'name="story"') === false);
 get("$base/admin.php?action=news&form=new", $body, $status, $adminJar);
 check("news editor still opens the add form", strpos((string) $body, 'name="story"') !== false);
+
+// ---- 13. one-time reset links (3.5.91 port) ---------------------------------
+// The full redeem path without mail: a token is planted directly with the
+// digest and credential binding the port stores, then driven through the
+// real GET form and the tokened POST. The jar stays anonymous on purpose:
+// earlier sections' jars logged in, and members are denied the panel.
+// OtherMember's row is bcrypt here (section 12's login upgraded it); the
+// checks read the stored hash at section start instead of assuming a format.
+$resetGuest = "$work/jar-reset-guest";
+$passwordAtSectionStart = (string) row_scalar($db, "SELECT password FROM fanfiction_authors WHERE penname = 'OtherMember'");
+$db->query("DELETE FROM fanfiction_account_resets");
+$resetMember = $db->query("SELECT uid, email, password FROM fanfiction_authors WHERE penname = 'OtherMember'")->fetch_assoc();
+$resetSite = hash('sha256', 'fixture355key');
+$resetCred = hash('sha256', strlen($resetMember['email']).':'.$resetMember['email'].$resetMember['password']);
+$resetToken = str_repeat('ab', 32); // valid 64-hex shape
+$resetIns = $db->prepare("INSERT INTO fanfiction_account_resets (site, uid, token, credential, expires) VALUES (?, ?, ?, ?, ?)");
+$resetExp = time() + 600;
+$resetDigest = hash('sha256', $resetToken);
+$resetIns->bind_param('sissi', $resetSite, $resetMember['uid'], $resetDigest, $resetCred, $resetExp);
+$resetIns->execute();
+
+get("$base/user.php?action=lostpassword&reset=" . str_repeat('zz', 32), $body, $status, $resetGuest);
+check("malformed reset link is refused without consuming anything",
+    strpos((string) $body, 'This password reset link is invalid') !== false
+    && (int) row_scalar($db, "SELECT COUNT(*) FROM fanfiction_account_resets") === 1);
+// A well-formed but unknown token renders the form on GET (GET never
+// consumes; only the tokened POST can apply it).
+get("$base/user.php?action=lostpassword&reset=" . str_repeat('cd', 32), $body, $status, $resetGuest);
+check("unknown reset link renders no confirmation and consumes nothing",
+    strpos((string) $body, 'This password reset link is invalid') === false
+    && strpos((string) $body, 'has been changed') === false
+    && (int) row_scalar($db, "SELECT COUNT(*) FROM fanfiction_account_resets") === 1);
+
+get("$base/user.php?action=lostpassword&reset=$resetToken", $body, $status, $resetGuest);
+check("reset link renders the set-password form", strpos((string) $body, 'name="password2"') !== false);
+preg_match("/name=['\"]csrf['\"] value=['\"]([0-9a-f]{64})['\"]/", (string) $body, $resetCsrf);
+check("reset form carries a session token", isset($resetCsrf[1]));
+
+post("$base/user.php?action=lostpassword", array('reset_token' => $resetToken, 'password' => 'short', 'password2' => 'short', 'csrf' => $resetCsrf[1] ?? ''), $body, $status, $resetGuest);
+check("short reset password is refused and the token survives",
+    strpos((string) $body, 'Use matching passwords of 8 to 72 bytes.') !== false
+    && (int) row_scalar($db, "SELECT COUNT(*) FROM fanfiction_account_resets") === 1);
+
+post("$base/user.php?action=lostpassword", array('reset_token' => $resetToken, 'password' => 'a brand new password', 'password2' => 'a brand new password'), $body, $status, $resetGuest);
+check("tokenless redeem is refused",
+    (string) row_scalar($db, "SELECT password FROM fanfiction_authors WHERE penname = 'OtherMember'") === $passwordAtSectionStart
+    && (int) row_scalar($db, "SELECT COUNT(*) FROM fanfiction_account_resets") === 1);
+
+post("$base/user.php?action=lostpassword", array('reset_token' => $resetToken, 'password' => 'a brand new password', 'password2' => 'a brand new password', 'csrf' => $resetCsrf[1] ?? ''), $body, $status, $resetGuest);
+$redeemedPw = (string) row_scalar($db, "SELECT password FROM fanfiction_authors WHERE penname = 'OtherMember'");
+check("redeem stores a working bcrypt hash and consumes the token",
+    password_verify('a brand new password', $redeemedPw) && strncmp($redeemedPw, '$2y$', 4) === 0
+    && $redeemedPw !== $passwordAtSectionStart
+    && (int) row_scalar($db, "SELECT COUNT(*) FROM fanfiction_account_resets") === 0);
+
+post("$base/user.php?action=lostpassword", array('reset_token' => $resetToken, 'password' => 'another new password', 'password2' => 'another new password', 'csrf' => $resetCsrf[1] ?? ''), $body, $status, $resetGuest);
+check("replayed reset token is refused",
+    strpos((string) $body, 'This password reset link is invalid') !== false
+    && strncmp((string) row_scalar($db, "SELECT password FROM fanfiction_authors WHERE penname = 'OtherMember'"), '$2y$', 4) === 0);
+
+// A link whose credential binding no longer matches (the password or email
+// changed after the link was issued) must never apply. The member's row is
+// cleared first so a broken consumption above fails its own check instead
+// of colliding on the (site, uid) primary key here.
+$db->query("DELETE FROM fanfiction_account_resets");
+$staleMember = $db->query("SELECT uid, email, password FROM fanfiction_authors WHERE penname = 'OtherMember'")->fetch_assoc();
+$staleCred = hash('sha256', strlen($staleMember['email']).':'.$staleMember['email'].'not-the-current-password');
+$staleToken = str_repeat('ef', 32);
+$staleIns = $db->prepare("INSERT INTO fanfiction_account_resets (site, uid, token, credential, expires) VALUES (?, ?, ?, ?, ?)");
+$staleExp = time() + 600;
+$staleDigest = hash('sha256', $staleToken);
+$staleIns->bind_param('sissi', $resetSite, $staleMember['uid'], $staleDigest, $staleCred, $staleExp);
+$staleIns->execute();
+$postStaleBefore = (string) row_scalar($db, "SELECT password FROM fanfiction_authors WHERE penname = 'OtherMember'");
+post("$base/user.php?action=lostpassword", array('reset_token' => $staleToken, 'password' => 'stale link password', 'password2' => 'stale link password', 'csrf' => $resetCsrf[1] ?? ''), $body, $status, $resetGuest);
+check("reset link bound to stale credentials is refused",
+    (string) row_scalar($db, "SELECT password FROM fanfiction_authors WHERE penname = 'OtherMember'") === $postStaleBefore);
+$db->query("DELETE FROM fanfiction_account_resets");
+// Restore the fixture password so reruns and later sections stay consistent.
+$db->query("UPDATE fanfiction_authors SET password = '" . md5('memberpass123') . "' WHERE penname = 'OtherMember'");
+$db->query("DELETE FROM fanfiction_log WHERE log_type = 'LP'");
 
 // ---- teardown ---------------------------------------------------------------
 if ($fails) {

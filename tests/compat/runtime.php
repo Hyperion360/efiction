@@ -7,6 +7,9 @@
 define('_CHARSET', 'UTF-8');
 $root = dirname(__DIR__, 2);
 require $root . '/includes/corefunctions.php';
+// 3.5.91 port: the pure account-security helpers (token shape, credential
+// hash). The file also defines DB-backed helpers; nothing here calls those.
+require $root . '/includes/account_security.php';
 
 $fails = 0;
 function check($label, $cond) {
@@ -87,6 +90,24 @@ $pw_stored = ef_hash_password('swordfish');
 check('ef_session_salt derives from stored hash',
     ef_session_salt('a@b.c', $pw_stored) === md5('a@b.c' . $pw_stored)
     && ef_session_salt('a@b.c', md5('swordfish')) === md5('a@b.c' . md5('swordfish')));
+
+// 3.5.91 port: the account-security pure helpers. Only 64 lowercase hex is
+// a device or reset token, and the credential hash is length-prefixed so
+// split points of "emailpassword" can never collide.
+check('ef_account_token_valid accepts only 64 lowercase hex',
+    ef_account_token_valid(str_repeat('ab', 32))
+    && !ef_account_token_valid(str_repeat('AB', 32))
+    && !ef_account_token_valid(str_repeat('ab', 31) . 'g')
+    && !ef_account_token_valid(str_repeat('ab', 16))
+    && !ef_account_token_valid("'; DROP TABLE x")
+    && !ef_account_token_valid(null)
+    && !ef_account_token_valid(123));
+check('ef_account_credential is length-prefixed and stable',
+    ef_account_credential('a@b.c', 'pw') === ef_account_credential('a@b.c', 'pw')
+    && ef_account_credential('a@b.c', 'pw') !== ef_account_credential('a', 'b@cpw')
+    && ef_account_credential('a@b.c', 'pw') === hash('sha256', '5:a@b.cpw'));
+check('ef_account_site_id binds storage to the site key',
+    ef_account_site_id('k1') === hash('sha256', 'k1') && ef_account_site_id('k1') !== ef_account_site_id('k2'));
 
 // Forward compatibility: if a future official release (or a future PHP
 // PASSWORD_DEFAULT) stores argon2id hashes, ef_verify_password already

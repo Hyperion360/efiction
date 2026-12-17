@@ -1063,6 +1063,14 @@ $output .= "<tr><td>".$tableprefix."fanfiction_stats</td><td align='center'>" . 
   KEY `recent` (`updated`,`validated`)
 ) ENGINE=MyISAM;");
 $output .= "<tr><td>".$tableprefix."fanfiction_stories</td><td align='center'>" . ($stories ? "<img src=\"../images/check.gif\">" : "<img src=\"../images/X.gif\">") ."</td></tr>";
+// Maintenance fork (3.5.91 port): stock account security storage (one-time
+// reset links, remember-me devices, reset rate buckets). The same
+// idempotent creator runs lazily at the first reset or remember-me login
+// and from update.php, so upgraded archives gain the tables without an
+// in-place schema migration.
+require_once _BASEDIR.'includes/account_security_schema.php';
+$accttables = ef_account_security_schema($dbconnect, $tableprefix, true);
+$output .= "<tr><td>".$tableprefix."fanfiction_account_* (resets, reset_limits, devices)</td><td align='center'>" . ($accttables ? "<img src=\"../images/check.gif\">" : "<img src=\"../images/X.gif\">") ."</td></tr>";
 $output .= "</table>";
 $output .= write_message(_TABLEFAILED."<br /><br /><a href='install.php?step=4'>"._CONTINUE."</a>");
 

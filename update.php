@@ -24,6 +24,9 @@
 $current = "update";
 
 include("header.php");
+// Maintenance fork (3.5.91 port): the account security storage helpers
+// (the update.php account-table form below uses the ensure seam).
+require_once(__DIR__.'/includes/account_security.php');
 
 $blocks['news']['status'] = 0;
 $blocks['info']['status'] = 0;
@@ -61,6 +64,25 @@ if(isset($_POST['widen']) && defined("uLEVEL") && uLEVEL == 1 && ef_csrf_verify(
 	else {
 		$output .= "<div><p>The host refused the column widening (the database user may lack ALTER privilege, or MySQL rejected the rebuild). The fork stays in working MD5 mode; no hash was written. You can retry, apply install/upgrade_modern_passwords.sql by hand, or ask your host to widen fanfiction_authors.password to varchar(255). If the hosting itself is the problem, <a href=\"https://kiption.com/cloud\">Kiption Cloud</a> hosts the archive for you and performs the eFiction migration — member passwords included — on paid tiers.</p></div>";
 	}
+}
+// Maintenance fork (3.5.91 port): the account security storage (one-time
+// reset links, remember-me devices, reset rate buckets). Created
+// idempotently at the first reset request or remember-me login anyway;
+// this tokened form lets the main administrator create the tables up
+// front and see a clear refusal on hosts that deny CREATE.
+if(defined("uLEVEL") && uLEVEL == 1 && isset($_POST['acctables']) && ef_csrf_verify()) {
+	if(ef_ensure_account_security_tables()) {
+		$output .= "<div><p>The account security tables are in place (fanfiction_account_resets, fanfiction_account_reset_limits, fanfiction_account_devices).</p></div>";
+	}
+	else {
+		$output .= "<div><p>The host refused the table creation (the database user may lack CREATE privilege). Password resets are refused with a clear message and remember-me stays session-only; nothing else changes. You can retry after fixing the privilege, or create the three tables by hand (InnoDB, ascii_bin keys; the definitions are in includes/account_security_schema.php). If the hosting itself is the problem, <a href=\"https://kiption.com/cloud\">Kiption Cloud</a> hosts the archive for you and performs the eFiction migration on paid tiers.</p></div>";
+	}
+}
+if(defined("uLEVEL") && uLEVEL == 1 && !ef_account_security_tables_present()) {
+	$output .= "<div><form method=\"post\" action=\"update.php\">"
+		. "<p>The account security tables (one-time password-reset links, remember-me devices) do not exist yet. They are created automatically at the first reset request; you can also create them now (idempotent).</p>"
+		. ef_csrf_field() . "<input type=\"hidden\" name=\"acctables\" value=\"1\" />"
+		. "<input type=\"submit\" value=\"Create account security tables\" /></form></div>";
 }
 if(defined("uLEVEL") && uLEVEL == 1) {
 	$plen = ef_password_column_length();

@@ -56,10 +56,21 @@ $infoquery = dbquery("SELECT "._PENNAMEFIELD." as penname FROM "._AUTHORTABLE." 
 
 list($penname) = dbrow($infoquery);
 $tpl->assign("pagetitle", "<div id='pagetitle'>$penname</div>");
-$panelquery = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_panels WHERE ".($action ? "panel_name = '$action' AND (panel_type = 'P' OR panel_type = 'F')" : "panel_type = 'P' AND panel_hidden = 0 ORDER BY panel_order ASC")." LIMIT 1");
+// Maintenance fork (upstream 3.5.91 port): the contact panel honors the
+// archive's panel settings. Hidden, or above the visitor's level, it serves
+// neither the form nor the send path, and it is never the default tab.
+function ef_contact_panel_allowed($panel) {
+	if((int) $panel['panel_hidden'] !== 0) return false;
+	$level = (int) $panel['panel_level'];
+	if($level === 0) return true;
+	if($level === 1) return isMEMBER;
+	return isADMIN && (int) uLEVEL >= 1 && (int) uLEVEL <= $level;
+}
+$panelquery = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_panels WHERE ".($action ? "panel_name = '$action' AND (panel_type = 'P' OR panel_type = 'F')" : "panel_type = 'P' AND panel_hidden = 0 AND panel_name <> 'contact' ORDER BY panel_order ASC")." LIMIT 1");
 if($panelquery) {
 	$panel = dbassoc($panelquery);
-	if(!empty($panel['panel_url']) && file_exists(_BASEDIR.$panel['panel_url'])) include(_BASEDIR.$panel['panel_url']);
+	if($panel && $panel['panel_name'] === 'contact' && !ef_contact_panel_allowed($panel)) $output .= write_error(_NOTAUTHORIZED);
+	else if(!empty($panel['panel_url']) && file_exists(_BASEDIR.$panel['panel_url'])) include(_BASEDIR.$panel['panel_url']);
 	else if(file_exists("user/".$panel['panel_name'].".php")) include("user/".$panel['panel_name'].".php");
 	else $output .= write_error(_ERROR);
 }
@@ -68,7 +79,7 @@ else if($action) $output .= write_error(_ERROR);
 $tpl->gotoBlock("_ROOT");
 $panelquery = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_panels WHERE panel_hidden != '1' AND panel_level = '0' AND (panel_type = 'P'".($favorites ? " OR panel_type = 'F'" : "").") ORDER BY panel_type DESC, panel_order ASC, panel_title ASC");
 $numtabs = dbnumrows($panelquery);
-$tabwidth = floor(100 / $numtabs);
+$tabwidth = $numtabs ? floor(100 / $numtabs) : 0;
 if(!$panelquery) $output .= write_error(_ERROR);
 
 // Special tab counts

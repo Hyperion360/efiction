@@ -686,6 +686,56 @@ $rememberCookies = preg_match('/Set-Cookie: fixture355key_useruid=12; expires=[^
     && preg_match('/Set-Cookie: fixture355key_salt=[0-9a-f]{32}; expires=[^;]+; Max-Age=\d+; path=\/; HttpOnly; SameSite=Lax/i', $rawHeaders) === 1;
 check("remember-me pair carries httponly and Lax", $rememberCookies);
 
+// The author contact form honors the archive's panel settings (upstream
+// 3.5.91): a hidden panel, or one above the visitor's level, serves neither
+// the form nor the send path, and the default profile tab is never contact.
+$notAuthorized = 'You are not authorized to access that function.';
+// Fresh sessions: earlier sections reuse the shared jars for login probes.
+$contactGuest = "$work/jar-contact-guest";
+$contactMember = "$work/jar-contact-member";
+login($contactMember, $base, 'OtherMember', 'memberpass123');
+$contactUrl = "$base/viewuser.php?action=contact&uid=10";
+$db->query("UPDATE fanfiction_panels SET panel_hidden = 1, panel_level = 0 WHERE panel_name = 'contact'");
+get($contactUrl, $body, $status, $contactGuest);
+check("hidden contact panel serves no form to a guest",
+    strpos((string) $body, 'name="comments"') === false && strpos((string) $body, $notAuthorized) !== false);
+post($contactUrl, array('submit' => 'submit', 'email' => 'x@example.com', 'subject' => 's', 'comments' => 'c'), $body, $status, $contactGuest);
+check("hidden contact panel refuses the send path",
+    strpos((string) $body, $notAuthorized) !== false && strpos((string) $body, 'Action successful') === false);
+$db->query("UPDATE fanfiction_panels SET panel_hidden = 0, panel_level = 0 WHERE panel_name = 'contact'");
+get($contactUrl, $body, $status, $contactGuest);
+check("enabled contact panel serves the form to a guest",
+    strpos((string) $body, 'name="comments"') !== false && strpos((string) $body, $notAuthorized) === false);
+$db->query("UPDATE fanfiction_panels SET panel_hidden = 0, panel_level = 1 WHERE panel_name = 'contact'");
+get($contactUrl, $body, $status, $contactGuest);
+check("member-level contact panel is denied to a guest", strpos((string) $body, 'name="comments"') === false && strpos((string) $body, $notAuthorized) !== false);
+get($contactUrl, $body, $status, $contactMember);
+check("member-level contact panel serves a member", strpos((string) $body, 'name="comments"') !== false);
+$db->query("UPDATE fanfiction_panels SET panel_hidden = 0, panel_level = 0, panel_order = 0 WHERE panel_name = 'contact'");
+get("$base/viewuser.php?uid=10", $body, $status, $contactGuest);
+check("default profile tab is never the contact form", strpos((string) $body, 'name="comments"') === false);
+$db->query("UPDATE fanfiction_panels SET panel_hidden = 1, panel_level = 0, panel_order = 0 WHERE panel_name = 'contact'");
+
+// The admin news editor (upstream 3.5.91): the form id is validated, and
+// stored values render escaped in their attributes and the textarea instead
+// of breaking out of them.
+$newsStmt = $db->prepare("INSERT INTO fanfiction_news (title, author, story, time) VALUES (?, ?, ?, NOW())");
+$newsTitle = 't" onfocus="x'; $newsAuthor = 'a"><i id=authbreak>'; $newsStory = 'body</textarea><i id=storybreak>';
+$newsStmt->bind_param('sss', $newsTitle, $newsAuthor, $newsStory);
+$newsStmt->execute();
+$editNewsId = (string) $db->insert_id;
+get("$base/admin.php?action=news&form=$editNewsId", $body, $status, $adminJar);
+check("news editor renders stored values escaped",
+    $status === '200' && strpos((string) $body, '<i id=authbreak>') === false && strpos((string) $body, '<i id=storybreak>') === false
+        && strpos((string) $body, 'onfocus=&quot;x') !== false && strpos((string) $body, 'body&lt;/textarea&gt;') !== false);
+get("$base/admin.php?action=news&form=" . rawurlencode('new"><i id=formbreak>'), $body, $status, $adminJar);
+check("news editor never reflects a raw form id", strpos((string) $body, '<i id=formbreak>') === false && strpos((string) $body, 'name="nid"') === false);
+get("$base/admin.php?action=news&form=99999", $body, $status, $adminJar);
+check("news editor refuses a nonexistent id without PHP errors",
+    preg_match('/<(Warning|Fatal error|Parse error|Deprecated|Notice)\b/', (string) $body) !== 1 && strpos((string) $body, 'name="story"') === false);
+get("$base/admin.php?action=news&form=new", $body, $status, $adminJar);
+check("news editor still opens the add form", strpos((string) $body, 'name="story"') !== false);
+
 // ---- teardown ---------------------------------------------------------------
 if ($fails) {
 	// Keep the disposable environment for inspection unless KEEP_WORK=0.

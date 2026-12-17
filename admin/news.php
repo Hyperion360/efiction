@@ -53,20 +53,28 @@ if(uLEVEL > 3) accessDenied();
 			}
 		}
 		else if(isset($_GET["form"])) {
-			if($_GET["form"] != "new" && isNumber($_GET["form"])) {
-				$result = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_news WHERE nid = '".$_GET['form']."' LIMIT 1");
+			// Maintenance fork (upstream 3.5.91 port): the form id is validated
+			// and every value is escaped for its attribute or textarea. The raw
+			// id reached the form action and hidden field, and stored values
+			// broke out of their attributes (reflected and stored markup).
+			$newsformid = is_string($_GET["form"]) && ($_GET["form"] === "new" || isNumber($_GET["form"])) ? $_GET["form"] : false;
+			if($newsformid === false) accessDenied( );
+			$newsesc = function($v) { return htmlspecialchars(stripslashes((string)$v), ENT_QUOTES | ENT_SUBSTITUTE, _CHARSET); };
+			if($newsformid != "new") {
+				$result = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_news WHERE nid = '".(int)$newsformid."' LIMIT 1");
 				$newsitem = dbassoc($result);
+				if(!$newsitem) accessDenied( );
 			}
 			else $newsitem = array("title" => "", "author" => "", "story" => "");
-			$output .= "<form method=\"POST\" enctype=\"multipart/form-data\" action=\"admin.php?action=news&form=$_GET[form]\">
-				<table align=\"center\"><tr><td colspan=\"2\" align=\"center\"><b>".($_GET["form"] == "new" ? _ADDNEWS : _EDITNEWS)."</b></td></tr>
-			<tr><td>"._AUTHOR.": </td><td><INPUT  type=\"text\" class=\"textbox=\" name=\"author\" value=\"".stripslashes($newsitem['author'])."\"></td></tr>
-			<tr><td>"._TITLE.": </td><td><INPUT  type=\"text\" class=\"textbox=\" name=\"title\" value=\"".stripslashes($newsitem['title'])."\"></td></tr>
-			<tr><td>"._TEXT.": </td><td><textarea class=\"textbox\" name=\"story\" id=\"story\" COLS=\"45\" ROWS=\"6\">".stripslashes($newsitem['story'])."</TEXTAREA>";
+			$output .= "<form method=\"POST\" enctype=\"multipart/form-data\" action=\"admin.php?action=news&amp;form=$newsformid\">
+				<table align=\"center\"><tr><td colspan=\"2\" align=\"center\"><b>".($newsformid == "new" ? _ADDNEWS : _EDITNEWS)."</b></td></tr>
+			<tr><td>"._AUTHOR.": </td><td><INPUT  type=\"text\" class=\"textbox=\" name=\"author\" value=\"".$newsesc($newsitem['author'])."\"></td></tr>
+			<tr><td>"._TITLE.": </td><td><INPUT  type=\"text\" class=\"textbox=\" name=\"title\" value=\"".$newsesc($newsitem['title'])."\"></td></tr>
+			<tr><td>"._TEXT.": </td><td><textarea class=\"textbox\" name=\"story\" id=\"story\" COLS=\"45\" ROWS=\"6\">".$newsesc($newsitem['story'])."</TEXTAREA>";
 			if($tinyMCE) 
 				$output .= "<div class='tinytoggle'><input type='checkbox' name='toggle' onclick=\"toogleEditorMode('story');\" checked><label for='toggle'>"._TINYMCETOGGLE."</label></div>";
 
-			$output .= "</td></tr><tr><td colspan=\"2\" align=\"center\">".($_GET["form"] != "new" ? "<INPUT type=\"hidden\" name=\"nid\" value=\"".$_GET['form']."\">" : "")."<INPUT type=\"submit\" class=\"button\" name=\"submit\" value=\""._SUBMIT."\"></td></tr></table></form>";
+			$output .= "</td></tr><tr><td colspan=\"2\" align=\"center\">".($newsformid != "new" ? "<INPUT type=\"hidden\" name=\"nid\" value=\"".(int)$newsformid."\">" : "")."<INPUT type=\"submit\" class=\"button\" name=\"submit\" value=\""._SUBMIT."\"></td></tr></table></form>";
 		}
 		else {
 			$output .= "<p align=\"center\"><a href=\"admin.php?action=news&form=new\">"._ADDNEWS."</a></p>";

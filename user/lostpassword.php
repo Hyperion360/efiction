@@ -40,16 +40,17 @@ if(!ef_account_is_stock()) {
 	$output .= write_message("Use the password recovery form for the service that manages your account, or contact the archive administrator.");
 	return;
 }
-// Fork decision (same stance as ef_ensure_password_column): the storage
-// must exist for the flow to run. On a host that denies CREATE the reset
-// is refused with a clear message; the fork never falls back to mailing a
-// new password. update.php offers the table step to the administrator.
-if(!ef_ensure_account_security_tables()) {
+$resetForm = "user.php?action=lostpassword";
+$isPost = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
+// Fork decision (same stance as ef_ensure_password_column): the storage is
+// created at the first write, never by an anonymous view of the form. On a
+// host that denies CREATE the reset is refused with a clear message; the
+// fork never falls back to mailing a new password. update.php offers the
+// table step to the administrator.
+if($isPost && !ef_ensure_account_security_tables()) {
 	$output .= write_error("Password resets are temporarily unavailable: the archive's database user cannot create the reset tables. Please contact the archive administrator.");
 	return;
 }
-$resetForm = "user.php?action=lostpassword";
-$isPost = ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
 $token = $isPost ? ($_POST['reset_token'] ?? null) : ($_GET['reset'] ?? null);
 // No proxy headers are trusted; the address feeds the rate buckets only.
 $ip = (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown');

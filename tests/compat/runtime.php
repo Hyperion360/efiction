@@ -154,6 +154,14 @@ check('bridge lost-password carries the reset-link flow',
         && strpos($bridgeLost, 'ef_account_is_stock()') !== false
         && strpos($bridgeLost, "md5(\$pass)") === false
         && strpos($bridgeLost, "SET password='\$encryppass'") === false);
+// The account tables are created at the first write. An anonymous view of
+// the lost-password form runs no DDL: the gate on the lazy creation waits
+// for a POST, in the main copy and in the default-bridge copy alike.
+$lostSrc = file_get_contents($root . '/user/lostpassword.php');
+check('lost-password creates its tables on a POST, never on an anonymous view',
+    strpos($lostSrc, 'if($isPost && !ef_ensure_account_security_tables())') !== false
+        && strpos($bridgeLost, 'if($isPost && !ef_ensure_account_security_tables())') !== false
+        && strpos($lostSrc, "if(!ef_ensure_account_security_tables())") === false);
 $bridgeLogin = file_get_contents($root . '/bridges/default/login.php');
 check('bridge login remembers through the device token only',
     strpos($bridgeLogin, 'ef_account_device_forget(TABLEPREFIX, $sitekey)') !== false

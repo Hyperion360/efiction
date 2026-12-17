@@ -885,6 +885,27 @@ check("the retired uid/salt pair no longer authenticates",
     $status === '200' && strpos((string) $body, 'id="pswd"') !== false
     && strpos((string) $body, 'A fatal MySQL error') === false);
 
+// ---- 15. update.php account-table form (3.5.91 port) ------------------------
+// The administrator's recovery path: a missing table makes update.php offer
+// the tokened form; the GET probe renders it without running DDL, and the
+// POST recreates the storage idempotently.
+$db->query("DROP TABLE fanfiction_account_reset_limits");
+get("$base/update.php", $body, $status, $adminJar);
+$acctTablesAfterGet = (int) row_scalar($db, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()"
+    . " AND table_name IN ('fanfiction_account_resets', 'fanfiction_account_reset_limits', 'fanfiction_account_devices')");
+check("update.php offers the account-table step and its GET runs no DDL",
+    strpos((string) $body, 'name="acctables"') !== false && $acctTablesAfterGet === 2);
+preg_match("/name=['\"]csrf['\"] value=['\"]([0-9a-f]{64})['\"]/", (string) $body, $updateAcctCsrf);
+post("$base/update.php", array('acctables' => '1', 'csrf' => $updateAcctCsrf[1] ?? ''), $body, $status, $adminJar);
+check("tokened update.php POST recreates the account tables",
+    strpos((string) $body, 'account security tables are in place') !== false
+    && (int) row_scalar($db, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()"
+        . " AND table_name IN ('fanfiction_account_resets', 'fanfiction_account_reset_limits', 'fanfiction_account_devices')") === 3);
+get("$base/update.php", $body, $status, $adminJar);
+check("update.php hides the account-table step once the tables exist",
+    strpos((string) $body, 'name="acctables"') === false
+    && strpos((string) $body, 'A fatal MySQL error') === false);
+
 // ---- teardown ---------------------------------------------------------------
 if ($fails) {
 	// Keep the disposable environment for inspection unless KEEP_WORK=0.

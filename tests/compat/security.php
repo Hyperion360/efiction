@@ -209,6 +209,15 @@ foreach (array("$base/index.php?x=%3Cscript%3Ealert(1)%3C%2Fscript%3E", "$base/v
         strpos((string) $body, 'A hacking attempt has been detected.') !== false
         && !preg_match('/\b(Warning|Fatal error|Parse error|Deprecated|Notice|Uncaught)\b/', (string) $body));
 }
+// A parameter can arrive as an array (?x[]=1). preg_match() refuses an array
+// on PHP 8, and the filter handed each value straight to it, so such an
+// address crashed the page; markup inside the array must still be caught.
+get("$base/index.php?x%5B%5D=1", $body, $status, $guestJar);
+check("an array in a request parameter does not crash the page",
+    $status === '200' && !preg_match('/\b(Warning|Fatal error|Parse error|Deprecated|Notice|Uncaught|TypeError)\b/', (string) $body));
+get("$base/index.php?x%5B%5D=%3Cscript%3Ealert(1)%3C%2Fscript%3E", $body, $status, $guestJar);
+check("markup inside an array parameter gets the warning",
+    strpos((string) $body, 'A hacking attempt has been detected.') !== false);
 
 // ---- 2. custom pages must not execute stored PHP ----------------------------
 // A validated plain page must render exactly as stored.

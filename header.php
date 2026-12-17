@@ -32,7 +32,13 @@ $headerSent = false;
 // stripslashes pass would corrupt real user input.
 
 // Prevent possible XSS attacks via $_GET.
-foreach ($_GET as $v) {
+// Maintenance fork (PHP 8.3+): a parameter can arrive as an array (?x[]=1).
+// preg_match() refuses an array on PHP 8, and the old loop handed each value
+// straight to it, so such an address produced a fatal page. Every string in
+// the parameter is checked now, at any depth.
+$ef_get_values = array();
+array_walk_recursive($_GET, function ($value) use (&$ef_get_values) { $ef_get_values[] = $value; });
+foreach ($ef_get_values as $v) {
 	if(preg_match('@<script[^>]*?>.*?</script>@si', $v) ||
 		preg_match("'@<iframe[^>]*?>.*?</script>@si'", $v) ||
 		preg_match("'@<applet[^>]*?>.*?</script>@si'", $v) ||
@@ -47,7 +53,7 @@ foreach ($_GET as $v) {
 		die ("A hacking attempt has been detected.");
 	}
 }
-unset($v);
+unset($ef_get_values, $v);
 
 // Maintenance fork (3.5.89 port): the session cookie is marked httponly and
 // Lax so script injection cannot read it and cross-site POSTs do not carry

@@ -1,5 +1,6 @@
 <?php
 if(!defined("_CHARSET")) exit( );
+require_once(__DIR__.'/results.php');
 
 global $language, $tinyMCE, $allowed_tags;
 $blockquery = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_blocks WHERE block_name = 'poll'");
@@ -9,6 +10,10 @@ while($block = dbassoc($blockquery)) {
 	 $blocks[$block['block_name']]['file'] = $block['block_file'];
 	$blocks[$block['block_name']]['status'] = $block['block_status'];
 }
+// Maintenance fork (3.5.91 port): the tally widening runs before the first
+// staff action on this panel (idempotent); a refused widening is a hard
+// error, never a silent varchar truncation.
+if(!ef_poll_upgrade_schema()) $output .= write_error(_ERROR);
 include("blocks/".$blocks['poll']['file']);
 	if(isset($_GET['delete']) && isNumber($_GET['delete'])) {
 		$delete = dbquery("DELETE FROM ".TABLEPREFIX."fanfiction_poll WHERE poll_id = '$_GET[delete]' LIMIT 1");

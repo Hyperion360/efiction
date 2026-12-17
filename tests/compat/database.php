@@ -124,6 +124,35 @@ try {
     }
     dbquery("DROP TABLE `fanfiction_authors`");
 
+    // ef_poll_upgrade_schema (3.5.91 port): widens the legacy varchar(250)
+    // tally column to MEDIUMTEXT and is idempotent; a tally longer than the
+    // legacy cap survives the round trip.
+    if (!defined('_CHARSET')) define('_CHARSET', 'UTF-8');
+    dbquery("DROP TABLE IF EXISTS `fanfiction_poll`");
+    dbquery("CREATE TABLE `fanfiction_poll` (`poll_id` INT NOT NULL AUTO_INCREMENT,"
+        . " `poll_question` VARCHAR(250) NOT NULL, `poll_opts` TEXT NOT NULL,"
+        . " `poll_start` DATETIME NOT NULL, `poll_end` DATETIME NULL,"
+        . " `poll_results` VARCHAR(250) NULL, PRIMARY KEY (`poll_id`))");
+    require _BASEDIR . 'blocks/poll/results.php';
+    dbquery("INSERT INTO `fanfiction_poll` (poll_question, poll_opts, poll_start) VALUES ('t', 'a|#|b', NOW())");
+    $tally = str_repeat('123#', 80); // 320 bytes: over the legacy cap
+    $pollFirst = ef_poll_upgrade_schema();
+    dbquery("UPDATE `fanfiction_poll` SET poll_results = '" . escapestring($tally) . "' WHERE poll_id = 1");
+    $pollType = dbassoc(dbquery("SELECT DATA_TYPE AS t FROM INFORMATION_SCHEMA.COLUMNS"
+        . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'fanfiction_poll' AND COLUMN_NAME = 'poll_results'"));
+    $pollBack = dbassoc(dbquery("SELECT poll_results FROM `fanfiction_poll` WHERE poll_id = 1"));
+    $pollSecond = ef_poll_upgrade_schema(); // must be a harmless no-op
+    if ($pollFirst === true && ($pollType['t'] ?? '') === 'mediumtext'
+        && $pollBack['poll_results'] === $tally && $pollSecond === true) {
+        echo "ok: ef_poll_upgrade_schema widens the tally column then is idempotent\n";
+    } else {
+        echo "FAIL: ef_poll_upgrade_schema (first=" . var_export($pollFirst, true)
+            . " type=" . ($pollType['t'] ?? '?') . " roundtrip=" . ($pollBack['poll_results'] === $tally ? 'ok' : 'lost')
+            . " second=" . var_export($pollSecond, true) . ")\n";
+        $fails++;
+    }
+    dbquery("DROP TABLE `fanfiction_poll`");
+
 } finally {
     dbquery("DROP TABLE IF EXISTS `$table`");
     dbclose();

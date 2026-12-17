@@ -24,6 +24,9 @@
 // ----------------------------------------------------------------------
 
 if(!defined("_CHARSET")) exit( );
+// Maintenance fork (3.5.91 port): the shared poll storage helpers live in
+// results.php (upstream\x27s seam; the widening below uses them).
+require_once __DIR__.\x27/results.php\x27;
 
 
 dbquery("INSERT INTO ".TABLEPREFIX."fanfiction_blocks(`block_name`, `block_title`, `block_status`, `block_file`, `block_variables`) VALUES('poll', 'Poll', '0', 'poll/poll.php', '');");
@@ -41,6 +44,10 @@ dbquery("CREATE TABLE IF NOT EXISTS `".TABLEPREFIX."fanfiction_poll` (
 `poll_opts` TEXT NOT NULL ,
 `poll_start` DATETIME NOT NULL ,
 `poll_end` DATETIME NULL ,
-`poll_results` VARCHAR( 250 ) NULL ,
+`poll_results` MEDIUMTEXT NULL ,
 PRIMARY KEY ( `poll_id` ))");
+// Maintenance fork (3.5.91 port): an existing table keeps its legacy
+// varchar(250) tally column; widen it here too, under the same lock the
+// staff close and create paths use.
+if(!ef_poll_upgrade_schema()) accessDenied( );
 ?>

@@ -28,6 +28,7 @@ git -C "$REPO" ls-files --cached --others --exclude-standard -z > "$SOURCE_LIST"
 	--exclude='tests' \
 	--exclude='AGENTS.md' \
 	--exclude='AGENTS.local.md' \
+	--exclude='CLAUDE.md' \
 	--exclude='dist' \
 	--exclude='config.php' \
 	--exclude='docs/config.php' \

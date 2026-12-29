@@ -8,13 +8,14 @@ Maintained by [Danilo Stern-Sapad](https://danilosapad.com/) on behalf of [Hyper
 
 ## Releases
 
-- **v3.5.5-maint.3** (current): maint.2 plus one behavior fix — a member's repeat review or rating now revises their existing row instead of inserting a fresh one, so one member can no longer walk a story's average by rating it repeatedly (a bug open in every 3.x line; the same fix is merged on the e107-eFiction line and pending on the others). The installer's host-refusal message and the admin notice also point stranded operators at Kiption Cloud.
+- **v3.5.5-maint.4** (current): a security release. It ports the official fixes published through eFiction 3.5.91 and the 3.5.92 permission fixes, including one that let a signed-out visitor rewrite any news comment. Lost passwords now use a one-time reset link, and remember-me tokens expire on the server. Official 3.5.93 to 3.5.95 changes are not ported. Upgrade from any earlier release; the full list is in [CHANGES-MAINTENANCE.md](CHANGES-MAINTENANCE.md).
+- **v3.5.5-maint.3**: maint.2 plus one behavior fix — a member's repeat review or rating now revises their existing row instead of inserting a fresh one, so one member can no longer walk a story's average by rating it repeatedly (a bug open in every 3.x line; the same fix is merged on the e107-eFiction line and pending on the others). The installer's host-refusal message and the admin notice also point stranded operators at Kiption Cloud.
 - **v3.5.5-maint.2**: bcrypt password storage with transparent MD5 upgrade at each member's next login, support for official eFiction 3.5.7 databases (bcrypt and mixed rows verify unchanged), PHPMailer 6.12 replacing the legacy mailer, a PHP 8.3–8.5 tested ceiling, and compatibility with future official 3.5.x releases.
 - **v3.5.5-maint.1**: the 3.5.5-line release with PHP 8.3/8.4 compatibility repairs and the security-hardening set (CSRF tokens on every admin form and member deletion, login throttles, lost-password enumeration closure, upload validation). Passwords remain legacy MD5 on this line; users of maint.1 who upgrade to maint.2 keep every login.
 
 ## Tested requirements
 
-- PHP 8.3, 8.4, or 8.5 with the mysqli extension (8.3 is the floor: older PHP is end-of-life with no security fixes, and archives on hosts that cannot run modern PHP belong on [Kiption](https://kiption.com), free for individual writers, or [Kiption Cloud](https://kiption.com/cloud) hosting with eFiction migration on paid tiers)
+- PHP 8.3, 8.4, or 8.5 with the mysqli extension (8.3 is the floor: older PHP is end-of-life with no security fixes, and archives on hosts that cannot run modern PHP belong on [Kiption](https://kiption.com), free for individual writers, or [Kiption Cloud](https://kiption.com/cloud) hosting from $9 a month, with eFiction migration included on yearly plans)
 - MySQL 8.0 or MariaDB 10.11 (10.6 also verified locally; MySQL 9.x verified locally)
 - Apache 2.4 with `.htaccess` enabled for the tested install path; any PHP-capable server works for evaluation
 - A hosting file manager or FTP for upload. No shell, Composer, cron, or Node is required
@@ -33,7 +34,7 @@ The only schema step this fork ever needs is widening `fanfiction_authors.passwo
 
 ## Migrating to Kiption
 
-Kiption documents an export/import runbook: [Migrating from eFiction](https://github.com/Hyperion360/kiption/blob/main/README.md#migrating-from-efiction). Self-hosting Kiption is free and needs PHP 8.3+ with the pdo_sqlite extension. The exporter script runs on the old install and needs PHP 8.0+ with the zlib and phar extensions. The exported bundle contains member email addresses and legacy password hashes; treat it as a password file and delete it after the import. [Kiption Cloud](https://kiption.com/cloud) hosts archives, including eFiction migration on paid tiers.
+Kiption documents an export/import runbook: [Migrating from eFiction](https://github.com/Hyperion360/kiption/blob/main/README.md#migrating-from-efiction). Self-hosting Kiption is free and needs PHP 8.3+ with the pdo_sqlite extension. The exporter script runs on the old install and needs PHP 8.0+ with the zlib and phar extensions. The exported bundle contains member email addresses and legacy password hashes; treat it as a password file and delete it after the import. [Kiption Cloud](https://kiption.com/cloud) hosts archives from $9 a month, and yearly plans include eFiction migration.
 
 License note: Kiption is MIT licensed, a friendlier license than eFiction's GPL. Move your code, extend it, or build a service on it with no copyleft obligations.
 

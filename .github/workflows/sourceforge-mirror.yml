@@ -29,4 +29,4 @@ jobs:
             echo '  IdentitiesOnly yes'
           } >> ~/.ssh/config
       - name: Push main and tags
-        run: git push git+ssh://git.code.sf.net/p/efiction-maintenance/code main --tags
+        run: git push git+ssh://git.code.sf.net/p/efiction-maintenance/code refs/remotes/origin/main:refs/heads/main --tags

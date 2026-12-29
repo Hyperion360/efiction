@@ -35,9 +35,10 @@ $tpl->assignInclude( "header", "./$skindir/header.tpl" );
 $tpl->assignInclude( "footer", "./$skindir/footer.tpl" );
 
 include("includes/pagesetup.php");
-$seriesid = isset($_GET['seriesid']) && isNumber($_GET['seriesid']) ? $_GET['seriesid'] : false;
+// Maintenance fork: the tokened delete confirm POSTs these, so read both.
+$seriesid = ($ef_in = ef_param('seriesid')) && isNumber($ef_in) ? $ef_in : false;
 $showlist = true;
-$inorder = isset($_GET['inorder']) && isNumber($_GET['inorder']) ? $_GET['inorder'] : false;
+$inorder = ($ef_in = ef_param('inorder')) && isNumber($ef_in) ? $ef_in : false;
 $add = isset($_GET['add']) ? $_GET['add'] : false;
 
 // before doing anything else check if the visitor is logged in.  If they are, check if they're an admin.  If not, check that they're 
@@ -64,6 +65,13 @@ if(!$allowseries && !$admin) accessDenied( );
 if($allowseries == 1 && !$admin) {
 	list($count) = dbrow(dbquery("SELECT COUNT(sid) FROM ".TABLEPREFIX."fanfiction_stories WHERE uid = '".USERUID."'"));
 	if($count == 0) accessDenied( );
+}
+
+// Maintenance fork (3.5.92 port): removing, reordering and confirming items
+// belong to the series owner or a moderator of that same series.
+if($seriesid && !$admin && ($action == "validate" || $action == "delete" || !empty($_GET['go']))) {
+	list($ef_owner) = dbrow(dbquery("SELECT uid FROM ".TABLEPREFIX."fanfiction_series WHERE seriesid = '$seriesid' LIMIT 1"));
+	if($ef_owner != USERUID) accessDenied( );
 }
 
 if($action == "validate") {
@@ -116,7 +124,8 @@ if($add == "series" || ($action == "add" && !$add) || $action == "edit") {
 				// GET seriesid with the raw POST value and never checked
 				// ownership, so any member could rewrite any series row and
 				// inject into the UPDATE.
-				if(!isset($_POST['seriesid']) || !isNumber($_POST['seriesid'])) accessDenied( );
+				// The permission check above ran against $seriesid: the two must agree.
+				if(!isset($_POST['seriesid']) || !is_string($_POST['seriesid']) || !isNumber($_POST['seriesid']) || $_POST['seriesid'] !== $seriesid) accessDenied( );
 				$seriesid = $_POST['seriesid'];
 				list($seriesowner) = dbrow(dbquery("SELECT uid FROM ".TABLEPREFIX."fanfiction_series WHERE seriesid = '$seriesid' LIMIT 1"));
 				if(!$admin && $seriesowner != USERUID) accessDenied( );

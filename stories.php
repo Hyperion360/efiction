@@ -55,7 +55,11 @@ include("includes/storyform.php");
 					$coauthors[] = $c['uid'];
 				}
 			}
-			if($story['uid'] != USERUID && (is_array($coauthors) && !in_array(USERUID, $coauthors)) && !$story['rr']) accessDenied( );
+			// Maintenance fork (3.5.92 port): round robin lets another member add a
+			// chapter and manage that chapter, never the story or anyone else's.
+			$ef_owner = $story['uid'] == USERUID || in_array(USERUID, $coauthors);
+			$ef_rr = !empty($story['rr']) && ($action == "newchapter" || (($action == "editchapter" || $action == "delete") && isset($chapid) && $author == USERUID));
+			if(!$ef_owner && !$ef_rr) accessDenied( );
 		}
 	}
 	else if(isADMIN && uLEVEL < 4 && (isset($_GET['admin']) || isset($_POST['admin']))) {
@@ -129,7 +133,7 @@ function newstory( ) {
 	$newchapter = $action == "newchapter";
 	$output = "<div id=\"pagetitle\">".($newchapter ? _ADDNEWCHAPTER : _ADDNEWSTORY)."</div>";
 // to avoid problems with register globals and hackers declare variables and do some clean up.
-	if(isset($admin) && isset($_POST['uid']) && isNumber($_POST['uid'])) {
+	if(isADMIN && uLEVEL < 4 && isset($_POST['uid']) && isNumber($_POST['uid'])) {
 		$uid = $_POST['uid'];
 		$author = dbquery("SELECT "._PENNAMEFIELD." FROM "._AUTHORTABLE." WHERE "._UIDFIELD." = '$uid' LIMIT 1");
 		list($penname) = dbrow($author);
@@ -154,9 +158,10 @@ function newstory( ) {
 	}
 	$rid = isset($_POST['rid']) ? descript($_POST['rid']) : "";
 	$rr = isset($_POST['rr']) && isNumber($_POST['rr']) ? $_POST['rr'] : 0;
-	$feat = isset($_POST['feature']) && isNumber($_POST['feature']) ? $_POST['feature'] : 0;
+	// Maintenance fork (3.5.92 port): only moderators may set these.
+	$feat = isADMIN && uLEVEL < 4 && isset($_POST['feature']) && isNumber($_POST['feature']) ? $_POST['feature'] : 0;
 	$complete = isset($_POST['complete']) && isNumber($_POST['complete']) ? $_POST['complete'] : 0;
-	$validated = isset($_POST['validated']) && isNumber($_POST['validated']) ? $_POST['validated'] : 0;
+	$validated = isADMIN && uLEVEL < 4 && isset($_POST['validated']) && isNumber($_POST['validated']) ? $_POST['validated'] : 0;
 	$chaptertitle = isset($_POST['chaptertitle']) ? descript(strip_tags($_POST['chaptertitle'], $allowed_tags)) : "";
 	$notes = isset($_POST['notes']) ? strip_tags(descript($_POST['notes']), $allowed_tags) : "";
 	$endnotes = isset($_POST['endnotes']) ? strip_tags(descript($_POST['endnotes']), $allowed_tags) : "";
@@ -514,15 +519,16 @@ function editchapter( $chapid ) {
 	if(isset($_POST['submit']) && $_POST['submit'] == _ADDSTORY) {
 		if(!$chaptertitle || !$storytext ) $submit == _PREVIEW;
 		else {
-			if($admin && empty($_POST["uid"])) {
+			// Maintenance fork (3.5.92 port): only moderators reassign a chapter's
+			// author; everyone else keeps the one on the row.
+			if(isADMIN && uLEVEL < 4 && !empty($_POST["uid"]) && isNumber($_POST['uid'])) {
+				$uid = $_POST['uid'];
+			}
+			else {
 				$result2 = dbquery("SELECT uid FROM ".TABLEPREFIX."fanfiction_chapters WHERE chapid = '$chapid' LIMIT 1");
 				$user = dbassoc($result2);
 				$uid = $user['uid'];
 			}
-			else if(isset($_POST['uid']) && isNumber($_POST['uid'])) {
-				$uid = $_POST['uid'];
-			}
-			else $uid= USERUID;
 			if($store == "mysql") {
 				dbquery("UPDATE ".TABLEPREFIX."fanfiction_chapters SET uid = '$uid', title = '".addslashes($chaptertitle)."', notes = '".addslashes($notes)."', endnotes = '".addslashes($endnotes)."', wordcount = '$wordcount', storytext = '".addslashes($storytext)."' WHERE chapid = '$chapid' LIMIT 1");
 			}
@@ -627,9 +633,10 @@ function editstory($sid) {
 		$summary = isset($_POST['summary']) ? strip_tags(descript($_POST['summary']), $allowed_tags) : "";
 		$storynotes = strip_tags(descript($_POST['storynotes']), $allowed_tags);
 		$rr = isset($_POST['rr']) && isNumber($_POST['rr']) ? $_POST['rr'] : 0;
-		$feat = isset($_POST['feature']) && isNumber($_POST['feature']) ? $_POST['feature'] : 0;
+		// Maintenance fork (3.5.92 port): only moderators may set these.
+		$feat = isADMIN && uLEVEL < 4 && isset($_POST['feature']) && isNumber($_POST['feature']) ? $_POST['feature'] : 0;
 		$complete = isset($_POST['complete']) && isNumber($_POST['complete']) ? $_POST['complete'] : 0;
-		$validated = isset($_POST['validated']) && isNumber($_POST['validated']) ? $_POST['validated'] : 0;
+		$validated = isADMIN && uLEVEL < 4 && isset($_POST['validated']) && isNumber($_POST['validated']) ? $_POST['validated'] : 0;
 		$chaptertitle = isset($_POST['chaptertitle']) ? descript(strip_tags($_POST['chaptertitle'], $allowed_tags)) : "";
 		$notes = isset($_POST['notes']) ? strip_tags(descript($_POST['notes']), $allowed_tags) : "";
 		$endnotes = isset($_POST['endnotes']) ? strip_tags(descript($_POST['endnotes']), $allowed_tags) : "";
@@ -637,7 +644,7 @@ function editstory($sid) {
 		$catid = isset($_POST['catid']) ? array_filter(explode(",", $_POST['catid']), "isNumber") : array( );
 		$charid = isset($_POST['charid']) ? array_filter($_POST['charid'], "isNumber") : array( );
 		$coauthors = isset($_POST['coauthors']) ? array_filter(explode(",", $_POST['coauthors']), "isNumber") : array( );
-		if(isset($_POST['uid']) && isNumber($_POST['uid'])) $uid = $_POST['uid'];
+		if(isADMIN && uLEVEL < 4 && isset($_POST['uid']) && isNumber($_POST['uid'])) $uid = $_POST['uid'];
 		else $uid = USERUID;
 		$classes = array( );
 		$classquery = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_classtypes");

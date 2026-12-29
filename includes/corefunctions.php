@@ -221,10 +221,27 @@ $newcount = dbquery("SELECT count(reviewid) as totalcount FROM ".TABLEPREFIX."fa
 	(count($serieslist) > 0 ? " OR (FIND_IN_SET(item, '".(implode(",", $serieslist))."') > 0 AND type = 'SE')" : "").
 	") AND review != 'No Review'");
 list($totalcount) = dbrow($newcount);
-if($totalcount) $update = dbquery("UPDATE ".TABLEPREFIX."fanfiction_series SET rating = '".round($totalreviews)."', reviews = '$totalcount' WHERE seriesid = '$thisseries'");
+// Maintenance fork: zero is written too, so deleting the last review clears it.
+$update = dbquery("UPDATE ".TABLEPREFIX."fanfiction_series SET rating = '".round((float)$totalreviews)."', reviews = '".(int)$totalcount."' WHERE seriesid = '$thisseries'");
 $parentq = dbquery("SELECT seriesid FROM ".TABLEPREFIX."fanfiction_inseries WHERE subseriesid = '$thisseries' AND seriesid != '$thisseries'");
 while($parent2 = dbassoc($parentq)) { seriesreview($parent2['seriesid']); }
 
+}
+
+// Maintenance fork (3.5.92 port): recompute a story's (and chapter's) review
+// count and rating from the review rows, so repeats, edits and deletes agree.
+function ef_sync_story_reviews($sid, $chapid = 0) {
+	if(!isNumber($sid)) return;
+	$targets = array(array("fanfiction_stories", "sid", $sid, "item = '$sid' AND type = 'ST'"));
+	if(isNumber($chapid)) $targets[] = array("fanfiction_chapters", "chapid", $chapid, "chapid = '$chapid'");
+	foreach($targets as $t) {
+		list($table, $key, $id, $where) = $t;
+		list($rating) = dbrow(dbquery("SELECT AVG(rating) FROM ".TABLEPREFIX."fanfiction_reviews WHERE $where AND rating != '-1'"));
+		list($count) = dbrow(dbquery("SELECT COUNT(reviewid) FROM ".TABLEPREFIX."fanfiction_reviews WHERE $where AND review != 'No Review'"));
+		dbquery("UPDATE ".TABLEPREFIX.$table." SET rating = '".round((float)$rating)."', reviews = '".(int)$count."' WHERE $key = '$id'");
+	}
+	$series = dbquery("SELECT seriesid FROM ".TABLEPREFIX."fanfiction_inseries WHERE sid = '$sid'");
+	while($s = dbassoc($series)) seriesreview($s['seriesid']);
 }
 
 // Per a suggestion from jrabbit, we'll use this function to optimize some queries 

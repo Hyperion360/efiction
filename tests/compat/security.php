@@ -930,6 +930,106 @@ check("update.php hides the account-table step once the tables exist",
     strpos((string) $body, 'name="acctables"') === false
     && strpos((string) $body, 'A fatal MySQL error') === false);
 
+// ---- 16. moderation, ownership and news comments (3.5.92 port) --------------
+$db->query("UPDATE fanfiction_settings SET roundrobins = 1, newscomments = 1, revdelete = 2, allowseries = 2, reviewsallowed = 1, autovalidate = 0");
+$db->query("ALTER TABLE fanfiction_settings ADD anonchallenges TINYINT(1) NOT NULL DEFAULT 0");
+if (!$db->query("SHOW COLUMNS FROM fanfiction_stories LIKE 'challenges'")->num_rows) $db->query("ALTER TABLE fanfiction_stories ADD challenges varchar(200) NOT NULL DEFAULT '0'");
+$db->query("CREATE TABLE fanfiction_challenges (chalid int NOT NULL auto_increment, challenger varchar(200) NOT NULL default '', uid int NOT NULL default 0, title varchar(250) NOT NULL default '', catid varchar(200) NOT NULL default '', characters varchar(200) NOT NULL default '', summary text NOT NULL, responses int NOT NULL default 0, PRIMARY KEY (chalid)) ENGINE=MyISAM");
+foreach (array('FixtureAdmin' => 'fixturepass123', 'AuthorOwner' => 'authorpass123', 'OtherMember' => 'memberpass123') as $name => $pw) {
+	$db->query("UPDATE fanfiction_authors SET password = '" . md5($pw) . "' WHERE penname = '$name'");
+}
+$a16 = "$work/jar16-admin"; $o16 = "$work/jar16-owner"; $m16 = "$work/jar16-member"; $g16 = "$work/jar16-guest";
+login($a16, $base, 'FixtureAdmin', 'fixturepass123');
+login($o16, $base, 'AuthorOwner', 'authorpass123');
+login($m16, $base, 'OtherMember', 'memberpass123');
+
+$db->query("INSERT INTO fanfiction_challenges (chalid, challenger, uid, title, catid, summary, responses) VALUES (100, 'AuthorOwner', 10, 'Seed Challenge', '-1', 'Seed.', 1)");
+$token = function (string $jar) use ($base): string {
+	$body = ''; $status = '';
+	get("$base/modules/challenges/challenges.php?action=respond&chalid=100", $body, $status, $jar);
+	return preg_match("/name=['\"]csrf['\"] value=['\"]([0-9a-f]{64})['\"]/", (string) $body, $m) ? $m[1] : '';
+};
+$aTok = $token($a16); $oTok = $token($o16); $mTok = $token($m16);
+check("sessions for the permission probes carry a token", $aTok !== '' && $oTok !== '' && $mTok !== '');
+
+// News comments: upstream updated any comment for anyone who posted its id.
+$db->query("INSERT INTO fanfiction_news (nid, author, title, story, time, comments) VALUES (100, 'FixtureAdmin', 'Seed News', 'Old news <img src=\"x.png\" onerror=\"alert(16)\"> body.', NOW(), 1)");
+$db->query("INSERT INTO fanfiction_comments (cid, nid, uid, comment, time) VALUES (100, 100, 10, 'Owner comment <script>alert(17)</script>', NOW())");
+post("$base/news.php?nid=100", array('submit' => 'Submit', 'cid' => '100', 'comment' => 'rewritten by guest'), $body, $status, $g16);
+post("$base/news.php?nid=100", array('submit' => 'Submit', 'cid' => '100', 'comment' => 'rewritten by member', 'csrf' => $mTok), $body, $status, $m16);
+check("guests and members cannot rewrite a news comment", strpos((string) row_scalar($db, "SELECT comment FROM fanfiction_comments WHERE cid = 100"), 'Owner comment') === 0);
+post("$base/news.php?nid=100", array('submit' => 'Submit', 'comment' => 'tokenless comment'), $body, $status, $m16);
+check("a tokenless news comment is refused", (int) row_scalar($db, "SELECT COUNT(*) FROM fanfiction_comments WHERE nid = 100") === 1);
+post("$base/news.php?nid=100", array('submit' => 'Submit', 'comment' => 'tokened comment', 'csrf' => $mTok), $body, $status, $m16);
+check("a tokened member comment is stored", (int) row_scalar($db, "SELECT COUNT(*) FROM fanfiction_comments WHERE nid = 100 AND uid = 12") === 1);
+get("$base/news.php?nid=100", $body, $status, $g16);
+check("older news and comments render without their scripts", $status === '200' && strpos((string) $body, 'Old news') !== false && strpos((string) $body, 'Owner comment') !== false && strpos((string) $body, 'onerror="alert(16)') === false && strpos((string) $body, '<script>alert(17)') === false);
+
+// Moderation: a member's posted validated/feature flags are ignored.
+$newStory = array('submit' => 'Add Story', 'title' => 'Self Approved', 'summary' => 'Probe.', 'storynotes' => '', 'catid' => '1', 'rid' => '1', 'chaptertitle' => 'One', 'storytext' => 'Probe chapter text.', 'validated' => '1', 'feature' => '1');
+post("$base/stories.php?action=newstory", $newStory, $body, $status, $m16);
+check("member submission stays unvalidated and unfeatured under its own name",
+    row_scalar($db, "SELECT CONCAT(validated, featured, uid) FROM fanfiction_stories WHERE title = 'Self Approved'") === '0012');
+
+// Round robin: others may add a chapter, never edit or delete the story.
+$db->query("INSERT INTO fanfiction_stories (sid, title, summary, storynotes, catid, rid, date, updated, uid, validated, rr) VALUES (100, 'Robin Story', 's', '', '1', '1', NOW(), NOW(), 10, '1', '1')");
+$db->query("INSERT INTO fanfiction_chapters (chapid, title, inorder, notes, endnotes, validated, wordcount, sid, uid, storytext) VALUES (100, 'Robin One', 1, '', '', '1', 2, 100, 10, '')");
+post("$base/stories.php?action=editstory&sid=100", array_merge($newStory, array('title' => 'Hijacked', 'sid' => '100')), $body, $status, $m16);
+post("$base/stories.php?action=delete", array('confirmed' => 'yes', 'sid' => '100', 'csrf' => $mTok), $body, $status, $m16);
+check("round robin does not let another member edit or delete the story",
+    row_scalar($db, "SELECT CONCAT(title, '/', uid) FROM fanfiction_stories WHERE sid = 100") === 'Robin Story/10');
+get("$base/stories.php?action=editchapter&chapid=100", $body, $status, $m16);
+check("round robin does not open another author's chapter", strpos((string) $body, 'name="storytext"') === false);
+get("$base/stories.php?action=newchapter&sid=100&inorder=1", $body, $status, $m16);
+check("round robin still lets another member add a chapter", strpos((string) $body, 'name="storytext"') !== false);
+
+// Series: only the owner (or a moderator) deletes, and the confirm works.
+$db->query("INSERT INTO fanfiction_series (seriesid, title, summary, uid) VALUES (100, 'Seed Series', 's', 10)");
+$db->query("INSERT INTO fanfiction_inseries (seriesid, sid, inorder, confirmed) VALUES (100, 1, 1, 1), (100, 100, 2, 1)");
+post("$base/series.php?action=delete", array('confirmed' => 'yes', 'seriesid' => '100', 'csrf' => $mTok), $body, $status, $m16);
+check("a member cannot delete another member's series", row_scalar($db, "SELECT COUNT(*) FROM fanfiction_series WHERE seriesid = 100") === '1');
+post("$base/series.php?action=delete", array('confirmed' => 'yes', 'seriesid' => '100', 'inorder' => '2', 'csrf' => $oTok), $body, $status, $o16);
+check("the owner's confirmed removal takes one item and keeps the series",
+    row_scalar($db, "SELECT COUNT(*) FROM fanfiction_inseries WHERE seriesid = 100") === '1'
+    && row_scalar($db, "SELECT COUNT(*) FROM fanfiction_series WHERE seriesid = 100") === '1');
+post("$base/series.php?action=delete", array('confirmed' => 'yes', 'seriesid' => '100', 'csrf' => $oTok), $body, $status, $o16);
+check("the owner's confirmed delete removes the series", row_scalar($db, "SELECT COUNT(*) FROM fanfiction_series WHERE seriesid = 100") === '0');
+
+// Challenges: responses are tokened, limited to your own work, counted once.
+$respond = "$base/modules/challenges/challenges.php?action=respond&chalid=100";
+$db->query("UPDATE fanfiction_challenges SET responses = 0 WHERE chalid = 100");
+post($respond, array('submit' => 'submit', 'sid[0]' => '1', 'csrf' => $mTok), $body, $status, $m16);
+check("a member cannot answer a challenge with another author's story", row_scalar($db, "SELECT responses FROM fanfiction_challenges WHERE chalid = 100") === '0');
+post($respond, array('submit' => 'submit', 'sid[0]' => '1'), $body, $status, $o16);
+check("a tokenless challenge response is refused", row_scalar($db, "SELECT responses FROM fanfiction_challenges WHERE chalid = 100") === '0');
+post($respond, array('submit' => 'submit', 'sid[0]' => '1', 'csrf' => $oTok), $body, $status, $o16);
+post($respond, array('submit' => 'submit', 'sid[0]' => '1', 'csrf' => $oTok), $body, $status, $o16);
+check("the author's response counts once", row_scalar($db, "SELECT responses FROM fanfiction_challenges WHERE chalid = 100") === '1');
+get("$base/modules/challenges/challenges.php?action=remove&chalid=100&sid=1", $body, $status, $m16);
+check("a member cannot remove another author's response", row_scalar($db, "SELECT responses FROM fanfiction_challenges WHERE chalid = 100") === '1');
+post("$base/modules/challenges/challenges.php?action=delete", array('confirmed' => 'yes', 'chalid' => '100', 'csrf' => $mTok), $body, $status, $m16);
+check("a member cannot delete another member's challenge", row_scalar($db, "SELECT COUNT(*) FROM fanfiction_challenges WHERE chalid = 100") === '1');
+post("$base/modules/challenges/challenges.php?action=delete", array('confirmed' => 'yes', 'chalid' => '100', 'csrf' => $oTok), $body, $status, $o16);
+check("the owner deletes a challenge that has responses without a fatal",
+    row_scalar($db, "SELECT COUNT(*) FROM fanfiction_challenges WHERE chalid = 100") === '0'
+    && strpos((string) $body, 'Fatal error') === false
+    && !in_array('100', explode(',', (string) row_scalar($db, "SELECT challenges FROM fanfiction_stories WHERE sid = 1")), true));
+
+// Reviews: repeats count once, and only the author may delete others'.
+$db->query("DELETE FROM fanfiction_reviews");
+$db->query("UPDATE fanfiction_stories SET reviews = 0, rating = 0 WHERE sid = 1");
+foreach (array('2', '4') as $r) post("$base/reviews.php?action=add&item=1&type=ST", array('submit' => 'Submit', 'review' => "Count probe $r.", 'rating' => $r), $body, $status, $m16);
+check("a repeat review leaves the story count at one", row_scalar($db, "SELECT CONCAT(reviews, '/', rating) FROM fanfiction_stories WHERE sid = 1") === '1/4');
+$rid16 = (string) row_scalar($db, "SELECT reviewid FROM fanfiction_reviews WHERE uid = 12");
+$db->query("UPDATE fanfiction_reviews SET uid = 1 WHERE reviewid = $rid16");
+post("$base/reviews.php?action=delete", array('delete' => 'yes', 'reviewid' => $rid16, 'csrf' => $mTok), $body, $status, $m16);
+get("$base/reviews.php?action=delete&delete=yes&reviewid=$rid16", $body, $status, $o16);
+check("strangers and tokenless links cannot delete a review", row_scalar($db, "SELECT COUNT(*) FROM fanfiction_reviews WHERE reviewid = $rid16") === '1');
+post("$base/reviews.php?action=delete", array('delete' => 'yes', 'reviewid' => $rid16, 'csrf' => $oTok), $body, $status, $o16);
+check("the story author deletes it and the count and rating clear",
+    row_scalar($db, "SELECT COUNT(*) FROM fanfiction_reviews WHERE reviewid = $rid16") === '0'
+    && row_scalar($db, "SELECT CONCAT(reviews, '/', rating) FROM fanfiction_stories WHERE sid = 1") === '0/0');
+
 // ---- teardown ---------------------------------------------------------------
 if ($fails) {
 	// Keep the disposable environment for inspection unless KEEP_WORK=0.

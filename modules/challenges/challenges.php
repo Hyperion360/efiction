@@ -34,7 +34,8 @@ $tpl->assignInclude( "header", "$skindir/header.tpl" );
 $tpl->assignInclude( "footer", "$skindir/footer.tpl" );
 include(_BASEDIR."includes/pagesetup.php");
 
-$chalid = isset($_GET['chalid']) ? $_GET['chalid'] : false;
+// Maintenance fork: the tokened delete confirm POSTs chalid, so read both.
+$chalid = ef_param('chalid');
 if($chalid && !isNumber($chalid)) unset($chalid, $action);
 
 // security check
@@ -64,18 +65,26 @@ if($action == "remove") {
 		$output .= write_error(_ERROR);
 	}
 	else {
+		// Maintenance fork (3.5.92 port): only the work's own author or a
+		// moderator removes its response, and the count moves only if one existed.
+		if(!$admin) {
+			if(isset($seriesid)) list($ef_mine) = dbrow(dbquery("SELECT COUNT(*) FROM ".TABLEPREFIX."fanfiction_series WHERE seriesid = '$seriesid' AND uid = '".USERUID."'"));
+			else list($ef_mine) = dbrow(dbquery("SELECT COUNT(*) FROM ".TABLEPREFIX."fanfiction_stories AS s LEFT JOIN ".TABLEPREFIX."fanfiction_coauthors AS c ON c.sid = s.sid WHERE s.sid = '$sid' AND (s.uid = '".USERUID."' OR c.uid = '".USERUID."')"));
+			if(!$ef_mine) accessDenied( );
+		}
+		$result = false;
 		$output .= "<div id='pagetitle'>"._CHALLENGES."</div>";
 		if(isset($seriesid)) {
 			$chalinfo =dbquery("SELECT challenges FROM ".TABLEPREFIX."fanfiction_series WHERE seriesid = '$seriesid'");
 			list($challenges) = dbrow($chalinfo);
 			$challenges = explode(",", $challenges);
-			$result = dbquery("UPDATE ".TABLEPREFIX."fanfiction_series SET challenges = '".array_diff($challenges, explode(",", $chalid))."' WHERE seriesid = '$seriesid'");
+			if(in_array($chalid, $challenges)) $result = dbquery("UPDATE ".TABLEPREFIX."fanfiction_series SET challenges = '".implode(",", array_diff($challenges, array($chalid)))."' WHERE seriesid = '$seriesid'");
 		}
 		else {
 			$chalinfo = dbquery("SELECT challenges FROM ".TABLEPREFIX."fanfiction_stories WHERE sid = '$sid'");
 			list($challenges) = dbrow($chalinfo);
 			$challenges = explode(",", $challenges);
-			$result = dbquery("UPDATE ".TABLEPREFIX."fanfiction_stories SET challenges = '".implode(",", array_diff($challenges, explode(",", $chalid)))."' WHERE sid = '$sid'");
+			if(in_array($chalid, $challenges)) $result = dbquery("UPDATE ".TABLEPREFIX."fanfiction_stories SET challenges = '".implode(",", array_diff($challenges, array($chalid)))."' WHERE sid = '$sid'");
 		}
 		if($result) dbquery("UPDATE ".TABLEPREFIX."fanfiction_challenges SET responses = responses - 1 WHERE chalid = '$chalid'");
 		$output .= write_message(_ACTIONSUCCESSFUL);
@@ -84,6 +93,11 @@ if($action == "remove") {
 
 else if($action == "add" || $action == "edit") {
 
+	// Maintenance fork (3.5.92 port): editing needs the owner or a moderator.
+	if($action == "edit" && !$admin) {
+		list($ef_owner) = dbrow(dbquery("SELECT uid FROM ".TABLEPREFIX."fanfiction_challenges WHERE chalid = '$chalid' LIMIT 1"));
+		if(!$chalid || $ef_owner != USERUID) accessDenied( );
+	}
 	if(!empty($_GET['cat']) && isNumber($_GET['cat'])) $cat = $_GET["cat"];
 	else $cat = -1;
 	$catid = isset($_POST['catid']) && isNumber($_POST['catid']) ? $_POST['catid'] : "";
@@ -94,7 +108,7 @@ else if($action == "add" || $action == "edit") {
 		$summary = escapestring(replace_naughty(strip_tags(descript($_POST['summary']), $allowed_tags)));
 		$challenger = escapestring(strip_tags(descript($_POST['challenger']), $allowed_tags));
 		if(!$challenger) $challenger = _ANONYMOUS;
-		$challengeruid = isset($_POST['challengeruid']) && isNumber($_POST['challengeruid']) ? $_POST['challengeruid'] : 0;
+		$challengeruid = isMEMBER ? USERUID : 0;
 		$catid = isset($_POST['catid']) ? array_filter(explode(",", $_POST['catid']), "isNumber") : array( );
 		$category = implode(",", $catid);
 		if(!$category) $category = -1;
@@ -181,7 +195,8 @@ else if($action == "delete") {
 		$output .= "<div id=\"pagetitle\">"._DELETECHALLENGE."</div>";
 		if(!$admin) {
 			list($uid) = dbrow(dbquery("SELECT uid FROM ".TABLEPREFIX."fanfiction_challenges WHERE chalid = '$chalid' LIMIT 1"));
-			if(USERUID != $uid) $output .=  write_error(_NOTAUTHORIZED);
+			// Maintenance fork (3.5.92 port): upstream printed the error and carried on.
+			if(USERUID != $uid) accessDenied( );
 		}	
 		if($confirmed == "no") {
 			$output .= write_message(_ACTIONCANCELLED."  <a href=\""._BASEDIR."browse.php?type=challenges\">"._BACK2PREVIOUS."</a>");
@@ -191,10 +206,11 @@ else if($action == "delete") {
 			dbquery("DELETE FROM ".TABLEPREFIX."fanfiction_challenges WHERE chalid = '$chalid'");
 			$responses = dbquery("SELECT challenges, sid FROM  ".TABLEPREFIX."fanfiction_stories WHERE FIND_IN_SET($chalid, challenges) > 0");
 			while($response = dbassoc($responses)) {
-				$challenges = explode(",", $response[challenges]);
+				// Maintenance fork: bare keys are a fatal Error on PHP 8.
+				$challenges = explode(",", $response['challenges']);
 				if(is_array($challenges)) 
 					foreach($challenges as $key=>$value) { if($value == $chalid) unset($challenges[$key]); }
-				dbquery("UPDATE  ".TABLEPREFIX."fanfiction_stories SET challenges = '".implode(",", $challenges)."' WHERE sid = $response[sid] LIMIT 1");
+				dbquery("UPDATE  ".TABLEPREFIX."fanfiction_stories SET challenges = '".implode(",", $challenges)."' WHERE sid = '".$response['sid']."' LIMIT 1");
 			}
 			$output .=  write_message(_ACTIONSUCCESSFUL."  <a href=\"challenges.php\">"._BACK2PREVIOUS."</a>");
 		}
@@ -211,11 +227,22 @@ else if($action == "respond") {
 		$output .= write_error(_ERROR);
 	}
 	if(isset($_POST['submit'])) {
+		// Maintenance fork (3.5.92 port): tokened, only your own work (or a
+		// moderator), and each work answers a challenge once.
+		if(!ef_csrf_verify() || !$chalid) accessDenied( );
+		list($ef_exists) = dbrow(dbquery("SELECT COUNT(*) FROM ".TABLEPREFIX."fanfiction_challenges WHERE chalid = '$chalid'"));
+		if(!$ef_exists) accessDenied( );
 		$count = 0;
 		if(isset($_POST["sid"]) && is_array($_POST["sid"])) {
 			foreach($_POST["sid"] as $story) {
-				if(isNumber($story))
+				if(is_string($story) && isNumber($story))
 				{
+					$ef_row = dbassoc(dbquery("SELECT uid, challenges FROM ".TABLEPREFIX."fanfiction_stories WHERE sid = '$story' LIMIT 1"));
+					if(!$ef_row || in_array($chalid, explode(",", (string)$ef_row['challenges']))) continue;
+					if(!$admin && $ef_row['uid'] != USERUID) {
+						list($ef_co) = dbrow(dbquery("SELECT COUNT(*) FROM ".TABLEPREFIX."fanfiction_coauthors WHERE sid = '$story' AND uid = '".USERUID."'"));
+						if(!$ef_co) continue;
+					}
 					$result = dbquery("UPDATE ".TABLEPREFIX."fanfiction_stories SET challenges = CONCAT('$chalid', ',', challenges) WHERE sid = '$story'");
 					$count++;
 				}
@@ -223,8 +250,10 @@ else if($action == "respond") {
 		}
 		if(isset($_POST['seriesid']) && is_array($_POST["seriesid"])) {
 			foreach($_POST["seriesid"] as $series) {
-				if(isNumber($series))
+				if(is_string($series) && isNumber($series))
 				{
+					$ef_row = dbassoc(dbquery("SELECT uid, challenges FROM ".TABLEPREFIX."fanfiction_series WHERE seriesid = '$series' LIMIT 1"));
+					if(!$ef_row || in_array($chalid, explode(",", (string)$ef_row['challenges'])) || (!$admin && $ef_row['uid'] != USERUID)) continue;
 					$result2 = dbquery("UPDATE ".TABLEPREFIX."fanfiction_series SET challenges = CONCAT(challenges, ',' '$chalid') WHERE seriesid = '$series'");
 					$count++;
 				}
@@ -238,7 +267,7 @@ else if($action == "respond") {
 		list($title, $challenger, $challengeruid) = dbrow($challenge);
 		$output .= "<div id=\"pagetitle\">$title "._BY." ".($challengeruid ? "<a href=\""._BASEDIR."viewuser.php?uid=$challengeruid\">$challenger</a>" : "$challenger")."</div>";
 		$output .= "<form METHOD=\"POST\" name=\"form\" action=\"challenges.php?action=respond&amp;chalid=$chalid\">";
-		$output .= "<input type=\"hidden\" name=\"chalid\" value=\"$chalid\">";
+		$output .= "<input type=\"hidden\" name=\"chalid\" value=\"$chalid\">".ef_csrf_field();
 		if(($admin) && isset($_GET['stories']) && $_GET['stories'] == "others") {
 			if($let == _OTHER) $letter = _PENNAMEFIELD." REGEXP '^[^a-z]'";	
 			else if($let) $letter = _PENNAMEFIELD." LIKE '$let%'";

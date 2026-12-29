@@ -41,8 +41,8 @@ if(!defined("_CHARSET")) exit( );
 		$news->newBlock("newsbox");
 		
 		//assign values
-		if(!empty($blocks['news']['sumlength']) && isNumber($blocks['news']['sumlength'])) $newsStory = truncate_text($stories['story'], $blocks['news']['sumlength'])."<div class='newsReadMore'><a href='news.php?action=newsstory&amp;nid=".$stories['nid']."'>"._READMORE."</a></div>";
-		else $newsStory = format_story($stories['story']);
+		if(!empty($blocks['news']['sumlength']) && isNumber($blocks['news']['sumlength'])) $newsStory = descript(truncate_text($stories['story'], $blocks['news']['sumlength']))."<div class='newsReadMore'><a href='news.php?action=newsstory&amp;nid=".$stories['nid']."'>"._READMORE."</a></div>";
+		else $newsStory = descript(format_story($stories['story']));
 		$news->assign("newstitle" , $stories['title'] );
 		$news->assign("newsstory" , $newsStory);
 		$news->assign("newsauthor", $stories['author'] );

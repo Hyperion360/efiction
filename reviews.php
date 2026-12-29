@@ -45,10 +45,10 @@ $item = isset($_REQUEST['item']) ? $_REQUEST['item'] : false;
 if(!isNumber($item)) unset($item);
 
 if($action == "delete") {
-	if(isADMIN && uLEVEL <= 3) $notauthor = 1;
+	$notauthor = isADMIN && uLEVEL <= 3;
 	$query = dbquery("SELECT item, chapid, type, review, rating, uid FROM ".TABLEPREFIX."fanfiction_reviews WHERE reviewid = '$reviewid' LIMIT 1");
 	list($item, $chapid, $type, $review, $rating, $reviewuid) = dbrow($query);
-	if($reviewuid == USERUID) $notauthor = 1;
+	if(isMEMBER && $reviewuid == USERUID) $notauthor = 1;
 	if($type == "SE") $query2 = "SELECT uid FROM ".TABLEPREFIX."fanfiction_series WHERE seriesid = '$item' LIMIT 1";
 	if($type == "ST") $query2 = "SELECT uid FROM ".TABLEPREFIX."fanfiction_stories WHERE sid = '$item' LIMIT 1";
 	else {
@@ -59,33 +59,17 @@ if($action == "delete") {
 	}
 	$authorquery = dbquery($query2);
 	list($author) = dbrow($authorquery);
-	if($author != USERUID && !$notauthor && ($revdelete < 2 || ($revdelete == 1 && $reviewuid))) accessDenied( );
-	$delete = isset($_GET['delete']) ? $_GET['delete'] : false;
+	// Maintenance fork (3.5.92 port): revdelete is 2 = the work's author may
+	// delete any review, 1 = anonymous ones only, 0 = none. Upstream let
+	// anyone delete any review when it was 2.
+	if(!$notauthor && !(isMEMBER && $author == USERUID && ($revdelete == 2 || ($revdelete == 1 && !$reviewuid)))) accessDenied( );
+	$delete = ef_param('delete');
 	$output .= "<div id=\"pagetitle\">"._DELETEREVIEW."</div>";
 	if($delete == "yes") {
-		if($type == "ST") {
-			$query = dbquery("SELECT uid FROM ".TABLEPREFIX."fanfiction_stories WHERE sid = $item LIMIT 1");
-			
-			list($author) = dbrow($query);
-			if($review != "No Review") {
-				dbquery("UPDATE ".TABLEPREFIX."fanfiction_stories SET reviews = (reviews - 1) WHERE sid = '$item'");
-				dbquery("UPDATE ".TABLEPREFIX."fanfiction_chapters SET reviews = (reviews - 1) WHERE chapid = '$chapid'");
-			}
-			$count =  dbquery("SELECT AVG(rating) as totalcount FROM ".TABLEPREFIX."fanfiction_reviews WHERE item = '$item' AND type='ST' AND rating != '-1'");
-			list($totalcount) = dbrow($count);
-			if($totalcount) dbquery("UPDATE ".TABLEPREFIX."fanfiction_stories SET rating = '".round($totalcount)."' WHERE sid = '$item'");
-			$count2 =  dbquery("SELECT AVG(rating) as totalcount FROM ".TABLEPREFIX."fanfiction_reviews WHERE chapid = '$chapid' AND rating != '-1'");
-			list($totalcount) = dbrow($count2);
-			if($totalcount) dbquery("UPDATE ".TABLEPREFIX."fanfiction_chapters SET rating = '".round($totalcount)."' WHERE chapid = '$chapid'");
-			$series = dbquery("SELECT seriesid FROM ".TABLEPREFIX."fanfiction_inseries WHERE sid = '$item'");
-			if(dbnumrows($series)) {
-				while($thisseries = dbassoc($series)) {
-					seriesreview($thisseries);
-				}
-			}
-		}
+		if(!ef_csrf_verify()) accessDenied( );
+		dbquery("DELETE FROM ".TABLEPREFIX."fanfiction_reviews WHERE reviewid = '$reviewid'");
+		if($type == "ST") ef_sync_story_reviews($item, $chapid);
 		if($type == "SE") {
-			if($review != "No Review") dbquery("UPDATE ".TABLEPREFIX."fanfiction_series SET reviews = (reviews - 1) WHERE seriesid = '$item'");
 			seriesreview($item);
 		}
 		else {
@@ -95,12 +79,11 @@ if($action == "delete") {
 			}
 		}
 		if($review != "No Review") {
-			dbquery("UPDATE ".TABLEPREFIX."fanfiction_stats SET reviews = reviews - 1");
+			list($count) = dbrow(dbquery("SELECT COUNT(reviewid) FROM ".TABLEPREFIX."fanfiction_reviews WHERE review != 'No Review'"));
+			dbquery("UPDATE ".TABLEPREFIX."fanfiction_stats SET reviews = '$count'");
 			list($count) = dbrow(dbquery("SELECT COUNT(DISTINCT uid) FROM ".TABLEPREFIX."fanfiction_reviews WHERE review != 'No Review' AND uid != 0"));
 			dbquery("UPDATE ".TABLEPREFIX."fanfiction_stats SET reviewers = '$count'");
 		}
-		dbquery("DELETE FROM ".TABLEPREFIX."fanfiction_reviews WHERE reviewid = '$reviewid'");
-		
 		$output .= write_message(_ACTIONSUCCESSFUL.(isset($back) ? $back : ""));
 	}
 	else if ($delete == "no") {
@@ -108,7 +91,7 @@ if($action == "delete") {
 	}
 	else {
 		$output .= write_message(_CONFIRMDELETE."<BR><BR>
-			[ <a href=\"reviews.php?action=delete&amp;delete=yes&amp;reviewid=$reviewid\">"._YES."</a> | <a href=\"reviews.php?action=delete&amp;delete=no&amp;reviewid=$reviewid\">"._NO."</a> ]");
+			[ ".ef_csrf_post_link("reviews.php?action=delete", _YES, array('delete' => 'yes', 'reviewid' => $reviewid))." | <a href=\"reviews.php?action=delete&amp;delete=no&amp;reviewid=$reviewid\">"._NO."</a> ]");
 	}
 }
 else if($action == "edit" || $action == "add") {
@@ -140,10 +123,12 @@ else if($action == "edit" || $action == "add") {
 				// id; the update now requires the review to belong to the
 				// poster, or an admin.
 				list($revuid) = dbrow(dbquery("SELECT uid FROM ".TABLEPREFIX."fanfiction_reviews WHERE reviewid = '$reviewid' LIMIT 1"));
-				if(!isADMIN && (int)$revuid !== (int)USERUID) accessDenied( );
+				if(!isADMIN && (!isMEMBER || (int)$revuid !== (int)USERUID)) accessDenied( );
 				$update = dbquery("UPDATE ".TABLEPREFIX."fanfiction_reviews SET review = '$review', rating = '$rating' WHERE reviewid = '$reviewid' LIMIT 1");
 				$info = dbquery("SELECT item, type, chapid FROM ".TABLEPREFIX."fanfiction_reviews WHERE reviewid = '$reviewid' LIMIT 1");
 				list($item, $type, $chapid) = dbrow($info);
+				if($type == "ST") ef_sync_story_reviews($item, $chapid);
+				else if($type == "SE") seriesreview($item);
 			}
 			else if($type == "ST") {
 				if(isset($_POST['chapid']) && isNumber($_POST['chapid'])) $chapid = $_POST['chapid'];
@@ -165,23 +150,7 @@ else if($action == "edit" || $action == "add") {
 				else {
 					dbquery("INSERT INTO ".TABLEPREFIX."fanfiction_reviews (item, type, reviewer, review, rating, date, uid, chapid) VALUES ('$item', 'ST', '$reviewer', '$review', '$rating', now(), '".(USERUID && isNumber(USERUID) ? USERUID : 0)."', '$chapid')");
 				}
-				$count =  dbquery("SELECT AVG(rating) as totalcount FROM ".TABLEPREFIX."fanfiction_reviews WHERE item = '$item' AND type = 'ST' AND rating != '-1'");
-				list($totalcount) = dbrow($count);
-				if($totalcount) $update = dbquery("UPDATE ".TABLEPREFIX."fanfiction_stories SET rating = '".round($totalcount)."' WHERE sid = '$item'");
-				unset($totalcount);
-				$count2 = dbquery("SELECT AVG(rating) as totalcount FROM ".TABLEPREFIX."fanfiction_reviews WHERE chapid = '$chapid' AND rating != '-1'");
-				list($totalcount) = dbrow($count2);
-				if($totalcount) $update = dbquery("UPDATE ".TABLEPREFIX."fanfiction_chapters SET rating = '".round($totalcount)."' WHERE chapid = '$chapid'");
-				if($review != "No Review") {
-					dbquery("UPDATE ".TABLEPREFIX."fanfiction_stories SET reviews = (reviews + 1) WHERE sid = '$item'");
-					dbquery("UPDATE ".TABLEPREFIX."fanfiction_chapters SET reviews = (reviews + 1) WHERE chapid = '$chapid'");
-				}
-				$series = dbquery("SELECT seriesid FROM ".TABLEPREFIX."fanfiction_inseries WHERE sid = '$item'");
-				if(dbnumrows($series)) {
-					while($s = dbassoc($series)) {
-						seriesreview($s['seriesid']);
-					}
-				}
+				ef_sync_story_reviews($item, $chapid);
 				$output .= write_message("<a href=\"viewstory.php?sid=$item".(isset($_GET['next']) ? "&amp;chapter=".$_GET['next'] : "")."\">"._BACKTOSTORY."</a></center>");
 
 				$uidquery = dbquery("SELECT uid,title, coauthors FROM ".TABLEPREFIX."fanfiction_stories WHERE sid = '$item'");
@@ -229,7 +198,8 @@ else if($action == "edit" || $action == "add") {
 						$result = sendemail($mail['penname'], $mail['email'], $sitename, $siteemail, $subject, $mailtext, "html");
 					}
 				}
-				dbquery("UPDATE ".TABLEPREFIX."fanfiction_stats SET reviews = reviews + 1");
+				list($count) = dbrow(dbquery("SELECT COUNT(reviewid) FROM ".TABLEPREFIX."fanfiction_reviews WHERE review != 'No Review'"));
+				dbquery("UPDATE ".TABLEPREFIX."fanfiction_stats SET reviews = '$count'");
 				list($count) = dbrow(dbquery("SELECT COUNT(DISTINCT uid) FROM ".TABLEPREFIX."fanfiction_reviews WHERE review != 'No Review' AND uid != 0"));
 				dbquery("UPDATE ".TABLEPREFIX."fanfiction_stats SET reviewers = '$count'");
 			}

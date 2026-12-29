@@ -37,15 +37,22 @@ $cid = isset($_REQUEST['cid']) && isNumber($_REQUEST['cid']) ? $_REQUEST['cid'] 
 if($nid) {
 
 	$output .= "<div id=\"pagetitle\">"._NEWS."</div>";
-	if(isset($_POST['submit']))
+	// Maintenance fork (3.5.92 port): upstream saved any posted cid with no
+	// login, staff or token check, so a signed-out visitor could rewrite any
+	// comment. Members post while comments are on; only the staff shown the
+	// Edit link may change one, and both need the session token.
+	if(isset($_POST['submit']) && !isset($_POST['delete_comment']))
 	{
-		$comment = escapestring(format_story(replace_naughty(strip_tags($_POST['comment'], $allowed_tags))));
-		if(!$cid && USERUID) {
-			$insert = dbquery("INSERT INTO ".TABLEPREFIX."fanfiction_comments (nid, uid, comment, time) VALUES ('$nid', '".(USERUID ? USERUID : 0)."', '$comment', now())");
+		if(!isMEMBER || !ef_csrf_verify() || !isset($_POST['comment']) || !is_string($_POST['comment'])) { http_response_code(403); accessDenied(); }
+		$cid = isset($_POST['cid']) && is_string($_POST['cid']) && isNumber($_POST['cid']) ? (int)$_POST['cid'] : false;
+		if($cid ? !(isADMIN && uLEVEL < 4) : !$newscomments) { http_response_code(403); accessDenied(); }
+		$comment = escapestring(descript(format_story(replace_naughty(strip_tags($_POST['comment'], $allowed_tags)))));
+		if(!$cid) {
+			$insert = dbquery("INSERT INTO ".TABLEPREFIX."fanfiction_comments (nid, uid, comment, time) VALUES ('$nid', '".USERUID."', '$comment', now())");
 			if($insert) dbquery("UPDATE ".TABLEPREFIX."fanfiction_news SET comments = comments + 1 WHERE nid = '$nid' LIMIT 1");
 		}
-		else if($cid) {
-			dbquery("UPDATE ".TABLEPREFIX."fanfiction_comments SET comment = '$comment' WHERE cid = '$cid'");
+		else {
+			dbquery("UPDATE ".TABLEPREFIX."fanfiction_comments SET comment = '$comment' WHERE cid = '$cid' AND nid = '$nid' LIMIT 1");
 		}
 		unset($comment);
 	}
@@ -73,7 +80,7 @@ if($nid) {
 
 	//assign values
 	$news->assign("newstitle"   , stripslashes($stories['title']) );
-	$news->assign("newsstory"   , format_story($stories['story']) );
+	$news->assign("newsstory"   , descript(format_story($stories['story'])) );
 	$news->assign("newsauthor", stripslashes($stories['author']) );
 	$news->assign("newsid", $stories['nid']);
 	$news->assign("oddeven", "odd");
@@ -96,7 +103,7 @@ if($nid) {
 		$count = 0;
 		while($comments = dbassoc($query2)) {
 			$c->newBlock("commentbox");
-			$c->assign("comment", format_story($comments['comment']));
+			$c->assign("comment", descript(format_story(strip_tags((string)$comments['comment'], $allowed_tags))));
 			$c->assign("uname", $comments['penname']);
 			$c->assign("date", date("$dateformat $timeformat", $comments['date']));
 			if(isADMIN && uLEVEL < 4)
@@ -109,13 +116,15 @@ if($nid) {
 	}
 	if(isMEMBER) {
 		$output .= "<form method=\"POST\" enctype=\"multipart/form-data\" action=\"news.php?action=newsstory&amp;nid=$nid\">";
-		if(isset($_GET['edit']) && isNumber($_GET['edit'])) {
-			
-			$select = dbquery("SELECT * FROM ".TABLEPREFIX."fanfiction_comments WHERE cid = '".$_GET['edit']."' LIMIT 1");
-			list($cid, $nid, $uname, $comment, $time) = dbrow($select);
-			$output .= "<input type=\"hidden\" name=\"cid\" value=\"$cid\">";
+		$comment = "";
+		if(isADMIN && uLEVEL < 4 && isset($_GET['edit']) && is_string($_GET['edit']) && isNumber($_GET['edit'])) {
+			$editing = dbassoc(dbquery("SELECT cid, comment FROM ".TABLEPREFIX."fanfiction_comments WHERE cid = '".(int)$_GET['edit']."' AND nid = '$nid' LIMIT 1"));
+			if($editing) {
+				$comment = htmlspecialchars((string)$editing['comment'], ENT_QUOTES | ENT_SUBSTITUTE, "ISO-8859-1");
+				$output .= "<input type=\"hidden\" name=\"cid\" value=\"".(int)$editing['cid']."\">";
+			}
 		}
-		else $comment = "";
+		$output .= ef_csrf_field();
 		$output .= "<table align=\"center\"><tr><td><strong>"._PENNAME.":</strong></td><td>".USERPENNAME."<INPUT type=\"hidden\" name=\"uname\" value=\"".USERPENNAME."\"></td></tr>
 		<tr><td><b>"._COMMENTS.":</b></td><td><TEXTAREA name=\"comment\" cols=\"35\" rows=\"6\">$comment</TEXTAREA></td></tr>
 		<tr><td><INPUT type=\"hidden\" name=\"nid\" value=\"$nid\"><INPUT name=\"submit\" id=\"submit\" type=\"submit\" value=\""._SUBMIT."\"></td></tr></table></form>";
@@ -139,7 +148,7 @@ else {
 		
 		//assign values
 		$news->assign("newstitle"   , $stories['title']);
-		$news->assign("newsstory"   , nl2br($stories['story']) );
+		$news->assign("newsstory"   , descript(nl2br($stories['story'])) );
 		$news->assign("newsauthor", $stories['author']);
 		$news->assign("newsdate", date("$dateformat $timeformat", $stories['date']) );
 		$news->assign("newsid", $stories['nid']);

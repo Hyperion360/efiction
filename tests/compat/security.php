@@ -931,6 +931,9 @@ check("update.php hides the account-table step once the tables exist",
     && strpos((string) $body, 'A fatal MySQL error') === false);
 
 // ---- 16. moderation, ownership and news comments (3.5.92 port) --------------
+// The fixture's zero-date columns refuse ALTER and INSERT under MySQL 8's strict mode.
+$mode16 = (string) row_scalar($db, "SELECT @@SESSION.sql_mode");
+$db->query("SET SESSION sql_mode = ''");
 $db->query("UPDATE fanfiction_settings SET roundrobins = 1, newscomments = 1, revdelete = 2, allowseries = 2, reviewsallowed = 1, autovalidate = 0");
 $db->query("ALTER TABLE fanfiction_settings ADD anonchallenges TINYINT(1) NOT NULL DEFAULT 0");
 if (!$db->query("SHOW COLUMNS FROM fanfiction_stories LIKE 'challenges'")->num_rows) $db->query("ALTER TABLE fanfiction_stories ADD challenges varchar(200) NOT NULL DEFAULT '0'");
@@ -1029,6 +1032,8 @@ post("$base/reviews.php?action=delete", array('delete' => 'yes', 'reviewid' => $
 check("the story author deletes it and the count and rating clear",
     row_scalar($db, "SELECT COUNT(*) FROM fanfiction_reviews WHERE reviewid = $rid16") === '0'
     && row_scalar($db, "SELECT CONCAT(reviews, '/', rating) FROM fanfiction_stories WHERE sid = 1") === '0/0');
+
+$db->query("SET SESSION sql_mode = '" . $mode16 . "'");
 
 // ---- teardown ---------------------------------------------------------------
 if ($fails) {
